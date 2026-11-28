@@ -761,6 +761,11 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
   }
 
   await load();
+  const jumpCid = sessionStorage.getItem("cobrin_open_cliente_id");
+  if (jumpCid) {
+    sessionStorage.removeItem("cobrin_open_cliente_id");
+    showCliente360(Number(jumpCid));
+  }
 }
 
 // --- 3. Facturas por Cobrar ---

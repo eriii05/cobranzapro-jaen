@@ -55,6 +55,42 @@ function findLearnedMatch(queryNorm, kb) {
   return best;
 }
 
+const STOP_WORDS = new Set([
+  "quiero", "quisiera", "ver", "informacion", "info", "sobre", "para", "como", "esta",
+  "cuanto", "debe", "debo", "deuda", "deudas", "cliente", "clientes", "buscar", "busca",
+  "dime", "muestra", "mostrar", "ficha", "datos", "hola", "buenas", "favor", "quien",
+  "soy", "tiene", "tengo", "del", "las", "los", "una", "uno", "con", "por", "que",
+]);
+
+async function findClienteInQuery(queryNorm) {
+  try {
+    const res = await apiRequest("/clientes");
+    const items = res.items || [];
+    const tokens = queryNorm
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+    if (tokens.length === 0) return null;
+
+    let bestCli = null;
+    let bestHits = 0;
+    for (const c of items) {
+      const hay = norm(`${c.razon_social_o_nombre} ${c.documento} ${c.email}`);
+      let hits = 0;
+      for (const t of tokens) {
+        if (hay.includes(t)) hits += t.length >= 6 ? 2 : 1;
+      }
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestCli = c;
+      }
+    }
+    return bestHits >= 1 ? bestCli : null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveAssistantReply(question, user) {
   const q = norm(question);
   const esCliente = user.rol === "cliente";
@@ -79,14 +115,30 @@ async function resolveAssistantReply(question, user) {
     return { text: `${learned.answer}\n\n_(Respuesta de mi memoria aprendida)_` };
   }
 
-  // 3. Saludos
-  if (/^(hola|buenas|hey|que tal|saludos|hi)\b/.test(q)) {
+  // 3. Saludos simples
+  if (/^(hola|buenas|hey|que tal|saludos|hi)\b/.test(q) && q.split(/\s+/).length <= 3) {
     return {
-      text: `¡Hola ${user.nombre_completo.split(" ")[0]}! Soy **Cobrín**, tu asistente del sistema.\nPuedo darte cifras reales de cartera, guiarte paso a paso o aprender nuevas respuestas con \`aprende: pregunta => respuesta\`.`,
+      text: `¡Hola ${user.nombre_completo.split(" ")[0]}! Soy **Cobrín**, tu asistente del sistema.\nPuedo buscar a cualquier cliente (ej. *"ver información de Rosa"*), darte cifras reales, iniciar el **Tour guiado** o aprender con \`aprende: pregunta => respuesta\`.`,
     };
   }
 
-  // 4. Consultas en vivo: resumen / cuánto debo / cuánto falta cobrar
+  // 4. Búsqueda directa de un cliente por nombre o DNI/RUC (solo staff)
+  if (!esCliente && !/^(como|tutorial|tour|guia)\b/.test(q)) {
+    const cli = await findClienteInQuery(q);
+    if (cli) {
+      const deudaTxt = Number(cli.deuda_total || 0) > 0 ? money(cli.deuda_total) : "S/ 0.00 (Sin deuda)";
+      return {
+        text: `Encontré a **${cli.razon_social_o_nombre}**:\n• **${cli.tipo_documento}:** ${cli.documento}\n• **Riesgo:** ${cli.categoria_riesgo}\n• **Facturas pendientes:** ${cli.facturas_pendientes}\n• **Deuda total:** ${deudaTxt}\n• **Contacto:** ${cli.email}${cli.telefono ? ` · Tel: ${cli.telefono}` : ""}`,
+        action: {
+          label: `Ver información de ${cli.razon_social_o_nombre.split(" ")[0]}`,
+          page: "clientes",
+          openClienteId: cli.id_cliente,
+        },
+      };
+    }
+  }
+
+  // 5. Consultas en vivo: resumen / cuánto debo / cuánto falta cobrar
   if (/(cuanto|resumen|total|debo|cobrar|recaudado|cartera|kpi|saldo)/.test(q)) {
     try {
       const dash = await apiRequest("/dashboard");
@@ -106,7 +158,7 @@ async function resolveAssistantReply(question, user) {
     }
   }
 
-  // 5. Consultas en vivo: vencidas / morosos / a quién cobrar hoy
+  // 6. Consultas en vivo: vencidas / morosos / a quién cobrar hoy
   if (/(vencid|atrasad|mora|moros|hoy|urgente|pendiente|quien)/.test(q) && !/como/.test(q)) {
     try {
       const res = await apiRequest("/facturas");
@@ -127,7 +179,7 @@ async function resolveAssistantReply(question, user) {
     }
   }
 
-  // 6. Guías de uso del sistema
+  // 7. Guías de uso del sistema
   if (/(cliente|dni|ruc|registrar.*cliente|nuevo cliente)/.test(q)) {
     return {
       text: "Para registrar un cliente:\n1. Ve a **Clientes** → **+ Nuevo Cliente**.\n2. Elige **DNI (8 dígitos)** o **RUC (11 dígitos)** (el sistema valida al instante).\n3. Si marcas **Crear acceso al Portal**, el cliente podrá entrar con su correo y clave inicial `123456`.",
@@ -151,7 +203,7 @@ async function resolveAssistantReply(question, user) {
 
   if (/(whatsapp|correo|gmail|mensaje|recordatorio|smtp)/.test(q)) {
     return {
-      text: "Canales de contacto:\n• **WhatsApp:** En **Seguimiento Cobros**, el botón verde **WhatsApp** abre chat directo con el mensaje de deuda prellenado.\n• **Gmail:** Los avisos salen vía nuestro puente **Google Apps Script** y puedes ver tus últimos correos en vivo en **Bandeja de Correos**.",
+      text: "Canales de contacto:\n• **WhatsApp:** En **Seguimiento Cobros**, el botón verde **WhatsApp** abre chat directo con el mensaje de deuda prellenado.\n• **Gmail:** Los avisos salen vía **Google Apps Script** y puedes ver tus últimos correos en vivo en **Bandeja de Correos**.",
       action: esCliente ? { label: "Ir a Mis Correos", page: "notificaciones" } : { label: "Ir a Seguimiento", page: "gestiones" },
     };
   }
@@ -169,17 +221,38 @@ async function resolveAssistantReply(question, user) {
     };
   }
 
-  // 7. No encontrado -> ofrecer enseñar
+  // 8. No encontrado -> ofrecer enseñar
   return {
     unknownFor: question.trim(),
     text: `Aún no tengo una respuesta específica para *"${question.trim()}"*.\n¿Quieres enseñármela para recordarla siempre? Usa el botón de abajo o escribe \`aprende: palabra clave => tu respuesta\`.`,
   };
 }
 
-export function mountAssistant(containerEl, getUser, navigate) {
-  const existing = document.querySelector("#cobrin-drawer");
-  if (existing) existing.remove();
+function getTourSteps(rol) {
+  if (rol === "cliente") {
+    return [
+      { page: "dashboard", title: "1. Tu Resumen Personal", text: "¡Bienvenido! Aquí ves de un vistazo cuánto debes, cuánto ya pagaste y un acceso directo a WhatsApp por si tienes dudas." },
+      { page: "facturas", title: "2. Mis Deudas / Facturas", text: "Aquí están todas tus facturas con su fecha de vencimiento. Con el botón verde Pagar puedes abonar por partes o cancelar el total." },
+      { page: "pagos", title: "3. Mis Pagos y Recibos PDF", text: "Cada pago que realizas queda registrado aquí y puedes descargar tu constancia oficial en PDF en cualquier momento." },
+      { page: "notificaciones", title: "4. Mis Correos", text: "Aquí recibes las confirmaciones de pago y recordatorios enviados por la empresa." },
+    ];
+  }
+  return [
+    { page: "dashboard", title: "1. Inicio (Panel Gerencial)", text: "¡Bienvenido al Tour! Aquí ves los KPIs en vivo: cuánto falta cobrar, cuánto se recaudó, deudas atrasadas y gráficos de cartera." },
+    { page: "clientes", title: "2. Gestión de Clientes", text: "Aquí registras clientes con DNI (8) o RUC (11) validados al instante. Puedes ordenar, saltar con las letras A–Z y abrir su Ficha 360." },
+    { page: "facturas", title: "3. Facturas y Deudas", text: "Emite nuevas facturas con plazos rápidos (+15d, +30d...), controla riesgos Críticos y cobra, recuerda o anula con los botones alineados." },
+    { page: "gestiones", title: "4. Seguimiento de Cobros", text: "Cola automática de deudas urgentes. Puedes anotar llamadas/compromisos (máx. 30 días), enviar correo o abrir WhatsApp directo al cliente." },
+    { page: "pagos", title: "5. Pagos y Recibos PDF", text: "Registra abonos parciales o totales (validados contra el saldo) y descarga al instante el comprobante en PDF." },
+    { page: "notificaciones", title: "6. Bandeja + Widget Gmail", text: "¡Aquí ves tu Widget Principal de Gmail en vivo y todo el historial de correos enviados automáticamente por el sistema!" },
+  ];
+}
 
+export function mountAssistant(containerEl, getUser, navigate) {
+  document.querySelector("#cobrin-drawer")?.remove();
+  document.querySelector("#cobrin-dock")?.remove();
+  document.querySelector("#cobrin-tour")?.remove();
+
+  // 1. Drawer principal del Chat
   const drawer = document.createElement("aside");
   drawer.id = "cobrin-drawer";
   drawer.className = "cobrin-drawer";
@@ -189,22 +262,60 @@ export function mountAssistant(containerEl, getUser, navigate) {
         <div class="cobrin-avatar">${MASCOT_SVG}</div>
         <div>
           <div style="font-weight:700; font-size:0.95rem; color:#0f172a;">Cobrín · Asistente IA</div>
-          <div class="muted" style="font-size:0.74rem;" id="cobrin-kb-status">Listo para ayudarte</div>
+          <div class="muted" style="font-size:0.73rem;" id="cobrin-kb-status">En línea</div>
         </div>
       </div>
-      <div class="flex-gap">
+      <div class="flex-gap" style="gap:0.25rem;">
+        <button type="button" class="btn btn-outline btn-sm" id="cobrin-tour-btn" title="Iniciar tutorial paso a paso">Tour</button>
         <button type="button" class="btn btn-outline btn-sm" id="cobrin-clear-btn" title="Limpiar chat">Limpiar</button>
-        <button type="button" class="modal-close" id="cobrin-close-btn" aria-label="Cerrar">×</button>
+        <button type="button" class="modal-close" id="cobrin-min-btn" title="Minimizar chat (estilo Messenger)" aria-label="Minimizar">–</button>
+        <button type="button" class="modal-close" id="cobrin-close-btn" title="Cerrar" aria-label="Cerrar">×</button>
       </div>
     </div>
     <div class="cobrin-messages" id="cobrin-messages"></div>
     <div class="cobrin-chips" id="cobrin-chips"></div>
     <form class="cobrin-input-row" id="cobrin-form">
-      <input type="text" id="cobrin-input" placeholder="Pregúntame algo o usa 'aprende: tema => respuesta'..." autocomplete="off" />
+      <input type="text" id="cobrin-input" placeholder="Busca un cliente, pregunta algo o 'aprende: ...'" autocomplete="off" />
       <button type="submit" class="btn btn-primary btn-sm">Enviar</button>
     </form>
   `;
   document.body.appendChild(drawer);
+
+  // 2. Burbuja minimizada estilo Facebook Messenger
+  const dock = document.createElement("button");
+  dock.id = "cobrin-dock";
+  dock.type = "button";
+  dock.className = "cobrin-dock";
+  dock.title = "Restaurar chat con Cobrín IA";
+  dock.innerHTML = `
+    <span class="cobrin-dock-dot"></span>
+    ${MASCOT_SVG}
+    <span>Cobrín IA</span>
+  `;
+  document.body.appendChild(dock);
+
+  // 3. Caja de Tour Interactivo tipo Videojuego
+  const tourBox = document.createElement("div");
+  tourBox.id = "cobrin-tour";
+  tourBox.className = "cobrin-tour-box";
+  tourBox.innerHTML = `
+    <div class="flex-gap" style="justify-content:space-between; align-items:center; margin-bottom:0.45rem;">
+      <div class="flex-gap" style="align-items:center;">
+        <div class="cobrin-avatar" style="width:30px; height:30px;">${MASCOT_SVG}</div>
+        <strong id="tour-title" style="font-size:0.92rem; color:#0f172a;">Tutorial</strong>
+      </div>
+      <span class="badge badge-blue" id="tour-counter">1 / 6</span>
+    </div>
+    <p id="tour-text" style="font-size:0.84rem; color:#334155; line-height:1.45; margin-bottom:0.75rem;"></p>
+    <div class="flex-gap" style="justify-content:space-between; align-items:center;">
+      <button type="button" class="btn btn-outline btn-sm" id="tour-skip-btn">Saltar (Skip)</button>
+      <div class="flex-gap">
+        <button type="button" class="btn btn-outline btn-sm" id="tour-prev-btn">← Anterior</button>
+        <button type="button" class="btn btn-primary btn-sm" id="tour-next-btn">Siguiente →</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(tourBox);
 
   const msgBox = drawer.querySelector("#cobrin-messages");
   const chipsBox = drawer.querySelector("#cobrin-chips");
@@ -212,10 +323,54 @@ export function mountAssistant(containerEl, getUser, navigate) {
   const input = drawer.querySelector("#cobrin-input");
   const form = drawer.querySelector("#cobrin-form");
 
+  let tourSteps = [];
+  let tourIndex = 0;
+
   const updateKbBadge = () => {
     const count = loadCustomKB().length;
     kbStatus.textContent = count > 0 ? `En línea · ${count} dato(s) aprendido(s)` : "En línea · Conectado al sistema";
   };
+
+  const renderTourStep = () => {
+    const step = tourSteps[tourIndex];
+    if (!step) return;
+    tourBox.querySelector("#tour-title").textContent = step.title;
+    tourBox.querySelector("#tour-text").textContent = step.text;
+    tourBox.querySelector("#tour-counter").textContent = `${tourIndex + 1} / ${tourSteps.length}`;
+    tourBox.querySelector("#tour-prev-btn").disabled = tourIndex === 0;
+    tourBox.querySelector("#tour-next-btn").textContent = tourIndex === tourSteps.length - 1 ? "¡Finalizar!" : "Siguiente →";
+    navigate(step.page);
+  };
+
+  const startTour = () => {
+    const u = getUser();
+    tourSteps = getTourSteps(u?.rol || "admin");
+    tourIndex = 0;
+    drawer.classList.remove("open");
+    dock.classList.remove("visible");
+    tourBox.classList.add("open");
+    renderTourStep();
+  };
+
+  tourBox.querySelector("#tour-skip-btn").addEventListener("click", () => {
+    tourBox.classList.remove("open");
+    dock.classList.add("visible");
+  });
+  tourBox.querySelector("#tour-prev-btn").addEventListener("click", () => {
+    if (tourIndex > 0) {
+      tourIndex -= 1;
+      renderTourStep();
+    }
+  });
+  tourBox.querySelector("#tour-next-btn").addEventListener("click", () => {
+    if (tourIndex < tourSteps.length - 1) {
+      tourIndex += 1;
+      renderTourStep();
+    } else {
+      tourBox.classList.remove("open");
+      dock.classList.add("visible");
+    }
+  });
 
   const addMessage = (who, text, extra = {}) => {
     const bubble = document.createElement("div");
@@ -229,11 +384,15 @@ export function mountAssistant(containerEl, getUser, navigate) {
     if (extra.action) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "btn btn-outline btn-sm";
+      btn.className = "btn btn-primary btn-sm";
       btn.style.marginTop = "0.4rem";
       btn.textContent = extra.action.label;
       btn.addEventListener("click", () => {
+        if (extra.action.openClienteId) {
+          sessionStorage.setItem("cobrin_open_cliente_id", String(extra.action.openClienteId));
+        }
         drawer.classList.remove("open");
+        dock.classList.add("visible");
         navigate(extra.action.page);
       });
       bubble.appendChild(btn);
@@ -260,19 +419,29 @@ export function mountAssistant(containerEl, getUser, navigate) {
     const user = getUser();
     const chips =
       user?.rol === "cliente"
-        ? ["¿Cuánto debo?", "¿Cómo pago?", "¿Tengo deudas vencidas?"]
-        : ["¿Cuánto falta cobrar?", "¿A quién cobrar hoy?", "¿Cómo registrar cliente?", "¿Cómo enviar WhatsApp?"];
+        ? ["¿Cuánto debo?", "¿Cómo pago?", "🎮 Tour guiado"]
+        : ["Ver info de Rosa", "¿Cuánto falta cobrar?", "¿A quién cobrar hoy?", "🎮 Tour guiado"];
     chipsBox.innerHTML = chips
       .map((c) => `<button type="button" class="pill-btn cobrin-chip" style="font-size:0.74rem; padding:0.25rem 0.6rem;">${esc(c)}</button>`)
       .join("");
     chipsBox.querySelectorAll(".cobrin-chip").forEach((b) => {
-      b.addEventListener("click", () => sendQuestion(b.textContent));
+      b.addEventListener("click", () => {
+        if (b.textContent.includes("Tour guiado")) {
+          startTour();
+        } else {
+          sendQuestion(b.textContent);
+        }
+      });
     });
   };
 
   async function sendQuestion(text) {
     const q = String(text || "").trim();
     if (!q) return;
+    if (/^(tour|tutorial|guia interactiva)$/i.test(norm(q))) {
+      startTour();
+      return;
+    }
     addMessage("user", q);
     const reply = await resolveAssistantReply(q, getUser() || { rol: "admin", nombre_completo: "Usuario" });
     updateKbBadge();
@@ -287,13 +456,26 @@ export function mountAssistant(containerEl, getUser, navigate) {
     const first = (u?.nombre_completo || "usuario").split(" ")[0];
     addMessage(
       "bot",
-      `¡Hola **${first}**! Soy **Cobrín**, tu mascota asistente.\nPregúntame sobre saldos, deudas vencidas o cómo usar cualquier módulo. ¡También puedo aprender nuevas respuestas!`
+      `¡Hola **${first}**! Soy **Cobrín**, tu mascota asistente.\nPuedes pedirme datos de cualquier cliente (ej. *"ver información de Rosa"*), iniciar el **Tour guiado** o enseñarme nuevas respuestas.`
     );
   };
 
   initGreeting();
 
-  drawer.querySelector("#cobrin-close-btn").addEventListener("click", () => drawer.classList.remove("open"));
+  drawer.querySelector("#cobrin-tour-btn").addEventListener("click", startTour);
+  drawer.querySelector("#cobrin-min-btn").addEventListener("click", () => {
+    drawer.classList.remove("open");
+    dock.classList.add("visible");
+  });
+  drawer.querySelector("#cobrin-close-btn").addEventListener("click", () => {
+    drawer.classList.remove("open");
+    dock.classList.remove("visible");
+  });
+  dock.addEventListener("click", () => {
+    dock.classList.remove("visible");
+    drawer.classList.add("open");
+    input.focus();
+  });
   drawer.querySelector("#cobrin-clear-btn").addEventListener("click", initGreeting);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -304,8 +486,11 @@ export function mountAssistant(containerEl, getUser, navigate) {
 
   return {
     toggle: () => {
-      drawer.classList.toggle("open");
-      if (drawer.classList.contains("open")) {
+      const opening = !drawer.classList.contains("open");
+      drawer.classList.toggle("open", opening);
+      if (opening) {
+        dock.classList.remove("visible");
+        tourBox.classList.remove("open");
         updateKbBadge();
         renderChips();
         input.focus();

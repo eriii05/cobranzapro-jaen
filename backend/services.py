@@ -1260,11 +1260,17 @@ def get_dashboard(db_path, actor: dict[str, Any]) -> dict[str, Any]:
         conn.close()
 
 
-def get_gmail_inbox(limit: int = 5) -> dict[str, Any]:
-    """Consulta la bandeja real de Gmail mediante el puente Google Apps Script (HTTPS)."""
+_GMAIL_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def get_gmail_inbox(limit: int = 5, force: bool = False) -> dict[str, Any]:
+    """Consulta la bandeja real de Gmail con caché de 60s para navegación instantánea."""
     bridge_url = (os.environ.get("GMAIL_BRIDGE_URL") or "").strip()
     if not bridge_url:
         return {"ok": True, "configured": False, "unread": 0, "items": []}
+    now_ts = datetime.now().timestamp()
+    if not force and _GMAIL_CACHE["data"] is not None and (now_ts - _GMAIL_CACHE["ts"]) < 60:
+        return _GMAIL_CACHE["data"]
     bridge_secret = (os.environ.get("GMAIL_BRIDGE_SECRET") or "cobranzapro-jaen-2026").strip()
     sep = "&" if "?" in bridge_url else "?"
     url = f"{bridge_url}{sep}limit={int(limit)}&secret={urllib.parse.quote(bridge_secret)}"
@@ -1274,13 +1280,18 @@ def get_gmail_inbox(limit: int = 5) -> dict[str, Any]:
             data = json.loads(resp.read().decode("utf-8") or "{}")
             if not data.get("ok"):
                 return {"ok": False, "configured": True, "error": data.get("error") or "Error leyendo Gmail", "items": []}
-            return {
+            res = {
                 "ok": True,
                 "configured": True,
                 "unread": int(data.get("unread") or 0),
                 "items": data.get("items") or [],
             }
+            _GMAIL_CACHE["ts"] = now_ts
+            _GMAIL_CACHE["data"] = res
+            return res
     except Exception as exc:
+        if _GMAIL_CACHE["data"] is not None:
+            return _GMAIL_CACHE["data"]
         return {"ok": False, "configured": True, "error": str(exc), "items": []}
 
 

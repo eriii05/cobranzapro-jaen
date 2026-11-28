@@ -243,7 +243,7 @@ def make_handler(db_path: Path, frontend_dir: Path):
                     return
                 m = re.fullmatch(r"/api/v1/usuarios/(\d+)", path)
                 if m and method == "PUT":
-                    actor = self._require_auth(ROLES_ADMIN)
+                    actor = self._require_auth(("admin",))
                     self._send_json({"item": update_usuario(db_path, actor, int(m.group(1)), self._read_json())}, 200)
                     return
 
@@ -318,7 +318,7 @@ def make_handler(db_path: Path, frontend_dir: Path):
                     return
                 if method == "GET" and path == "/api/v1/gmail/inbox":
                     self._require_auth(ROLES_STAFF)
-                    self._send_json(get_gmail_inbox(5), 200)
+                    self._send_json(get_gmail_inbox(5, force=(query.get("force") == "1")), 200)
                     return
                 if method == "GET" and path == "/api/v1/auditoria":
                     self._require_auth(ROLES_GESTION)
