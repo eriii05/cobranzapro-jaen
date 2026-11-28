@@ -1022,8 +1022,9 @@ export async function renderFacturas(root, user, { openModal, closeModal, openCo
           </div>
         </div>
         <div class="form-group">
-          <label>Monto total (S/)</label>
-          <input type="number" step="0.01" min="0.10" max="9999999.99" name="monto_total" required />
+          <label>Monto total (S/) <span class="muted">(Máx. S/ 1,000,000.00)</span></label>
+          <input type="number" step="0.01" min="0.10" max="1000000" name="monto_total" id="fac-monto-input" placeholder="Ej. 450.00" required />
+          <div id="fac-monto-feedback" style="font-size:0.78rem; margin-top:0.2rem;"></div>
         </div>
         <div class="form-group">
           <label>Observaciones</label>
@@ -1041,7 +1042,42 @@ export async function renderFacturas(root, user, { openModal, closeModal, openCo
     const form = document.querySelector("#fac-form");
     const cliSel = form.querySelector("#fac-cli-select");
     const cliStatus = form.querySelector("#fac-cli-status");
+    const montoInput = form.querySelector("#fac-monto-input");
+    const montoFeedback = form.querySelector("#fac-monto-feedback");
     const saveFacBtn = form.querySelector("#save-fac-btn");
+
+    let cliBlocked = false;
+    let montoOk = false;
+    const syncSaveBtn = () => {
+      saveFacBtn.disabled = cliBlocked || !montoOk;
+    };
+
+    const validateMonto = () => {
+      const raw = montoInput.value.trim();
+      if (raw.length > 10) {
+        montoInput.value = raw.slice(0, 10);
+      }
+      const val = Number(montoInput.value);
+      if (!montoInput.value.trim() || Number.isNaN(val) || val <= 0) {
+        montoFeedback.style.color = "var(--muted)";
+        montoFeedback.textContent = "Ingrese un monto mayor a S/ 0.00.";
+        montoInput.style.borderColor = "";
+        montoOk = false;
+      } else if (val > 1000000) {
+        montoFeedback.style.color = "var(--rose)";
+        montoFeedback.textContent = "⚠ El monto máximo permitido por factura es S/ 1,000,000.00.";
+        montoInput.style.borderColor = "var(--rose)";
+        montoOk = false;
+      } else {
+        montoFeedback.style.color = "var(--emerald)";
+        montoFeedback.textContent = `✓ Monto válido (${money(val)}).`;
+        montoInput.style.borderColor = "var(--emerald)";
+        montoOk = true;
+      }
+      syncSaveBtn();
+    };
+    montoInput.addEventListener("input", validateMonto);
+    validateMonto();
 
     form.querySelectorAll(".fac-plazo-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1053,25 +1089,27 @@ export async function renderFacturas(root, user, { openModal, closeModal, openCo
       const c = cliRes.items.find((x) => x.id_cliente === Number(cliSel.value));
       if (!c) {
         cliStatus.innerHTML = "";
-        saveFacBtn.disabled = false;
+        cliBlocked = false;
+        syncSaveBtn();
         return;
       }
       if (c.categoria_riesgo === "Critico") {
         cliStatus.innerHTML = `<div style="background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; padding:0.55rem 0.7rem; border-radius:8px;">
           ⛔ <strong>Cliente en riesgo CRÍTICO</strong> (${c.facturas_pendientes} factura(s) pendiente(s) · Deuda: ${money(c.deuda_total)}). No se permite emitir nuevo crédito hasta regularizar su historial.
         </div>`;
-        saveFacBtn.disabled = true;
+        cliBlocked = true;
       } else if (c.categoria_riesgo === "Observado" || c.facturas_pendientes > 0) {
         cliStatus.innerHTML = `<div style="background:#fffbeb; border:1px solid #fde68a; color:#92400e; padding:0.55rem 0.7rem; border-radius:8px;">
           ⚠ <strong>Historial:</strong> Riesgo <strong>${esc(c.categoria_riesgo)}</strong> · Tiene <strong>${c.facturas_pendientes}</strong> factura(s) pendiente(s) por <strong>${money(c.deuda_total)}</strong>. Puede emitir si la empresa lo autoriza.
         </div>`;
-        saveFacBtn.disabled = false;
+        cliBlocked = false;
       } else {
         cliStatus.innerHTML = `<div style="background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; padding:0.45rem 0.7rem; border-radius:8px;">
           ✓ <strong>Cliente al día</strong> (Riesgo Normal · Sin deuda pendiente).
         </div>`;
-        saveFacBtn.disabled = false;
+        cliBlocked = false;
       }
+      syncSaveBtn();
     });
     form.addEventListener("submit", async (e) => {
       e.preventDefault();

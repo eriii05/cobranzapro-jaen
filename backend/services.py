@@ -7,7 +7,7 @@ import re
 import secrets
 import smtplib
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any
 
@@ -22,6 +22,14 @@ class ServiceError(Exception):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+
+
+PERU_TZ = timezone(timedelta(hours=-5))
+
+
+def today_pe() -> date:
+    """Fecha actual en hora oficial de Perú (UTC-5)."""
+    return datetime.now(PERU_TZ).date()
 
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -688,7 +696,7 @@ def create_factura(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict
     numero_factura = (data.get("numero_factura") or "").strip().upper()
     concepto = (data.get("concepto") or "").strip()
     categoria = (data.get("categoria") or "Servicios").strip()
-    fecha_emision = (data.get("fecha_emision") or date.today().isoformat()).strip()
+    fecha_emision = (data.get("fecha_emision") or today_pe().isoformat()).strip()
     fecha_vencimiento = (data.get("fecha_vencimiento") or "").strip()
     observaciones = (data.get("observaciones") or "").strip()
     monto_total = parse_money(data.get("monto_total", 0), "monto_total")
@@ -697,13 +705,15 @@ def create_factura(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict
         raise ServiceError("Ingrese el concepto de la factura.", 400)
     if monto_total <= 0:
         raise ServiceError("El monto total de la factura debe ser mayor a 0.", 400)
+    if monto_total > 1_000_000:
+        raise ServiceError("El monto máximo permitido por factura es S/ 1,000,000.00.", 400)
 
     try:
         d_emi = date.fromisoformat(fecha_emision)
         d_ven = date.fromisoformat(fecha_vencimiento)
     except ValueError:
         raise ServiceError("Formato de fechas inválido (use YYYY-MM-DD).", 400)
-    hoy = date.today()
+    hoy = today_pe()
     if d_emi != hoy:
         raise ServiceError("La fecha de emisión debe corresponder a la fecha actual (hoy).", 400)
     if d_ven < d_emi:
@@ -1036,7 +1046,7 @@ def create_gestion(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict
             d_comp = date.fromisoformat(fecha_compromiso)
         except ValueError:
             raise ServiceError("Formato de fecha de compromiso inválido (use YYYY-MM-DD).", 400)
-        hoy = date.today()
+        hoy = today_pe()
         if d_comp < hoy:
             raise ServiceError("La fecha de compromiso no puede ser anterior a hoy.", 400)
         if (d_comp - hoy).days > 30:
