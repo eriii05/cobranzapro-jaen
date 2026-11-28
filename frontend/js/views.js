@@ -371,7 +371,6 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
   }
 
   function draw(items) {
-    currentItems = items;
     const todayStr = hoyPrefix();
     const letterCounts = {};
     for (const c of items) {
