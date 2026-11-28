@@ -359,8 +359,8 @@ function renderShell() {
             <div style="font-weight:700; color:#fff;">${esc(currentUser.nombre_completo)}</div>
             <div style="color:#94a3b8; margin-bottom:0.65rem;">${esc(rolLabel(currentUser.rol))}</div>
           </div>
-          <button class="btn btn-outline btn-sm" id="logout-btn" title="Cerrar Sesión" style="width:100%; background:#1e293b; color:#fff; border-color:#334155; display:flex; align-items:center; justify-content:center; gap:0.4rem;">
-            <span style="font-size:0.95rem; line-height:1;">⎋</span>
+          <button class="btn btn-outline btn-sm" id="logout-btn" title="Cerrar Sesión" style="width:100%; background:#1e293b; color:#fff; border-color:#334155; display:flex; align-items:center; justify-content:center; gap:0.45rem;">
+            ${ICONS.logout}
             <span class="logout-label">Cerrar Sesión</span>
           </button>
         </div>

@@ -8,6 +8,9 @@ import secrets
 import smtplib
 import sqlite3
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any
@@ -123,14 +126,20 @@ def enviar_notificacion_correo(
     payload_safe["timestamp_iso"] = datetime.now().isoformat(timespec="seconds")
     payload_safe["destinatario"] = destinatario_email
 
+    bridge_url = (os.environ.get("GMAIL_BRIDGE_URL") or "").strip()
+    bridge_secret = (os.environ.get("GMAIL_BRIDGE_SECRET") or "cobranzapro-jaen-2026").strip()
     smtp_host = cfg.get("smtp_host") or os.environ.get("SMTP_HOST", "")
     smtp_port = int(cfg.get("smtp_port") or os.environ.get("SMTP_PORT", 587) or 587)
     smtp_user = cfg.get("smtp_user") or os.environ.get("SMTP_USER", "")
     smtp_pass = cfg.get("smtp_password") or os.environ.get("SMTP_PASSWORD", "")
     smtp_on = bool(cfg.get("smtp_habilitado")) or bool(os.environ.get("SMTP_USER") and os.environ.get("SMTP_PASSWORD"))
 
-    will_send_smtp = bool(smtp_on and smtp_host and smtp_user)
-    if will_send_smtp:
+    will_send_bridge = bool(bridge_url)
+    will_send_smtp = bool((not will_send_bridge) and smtp_on and smtp_host and smtp_user)
+    if will_send_bridge:
+        canal = "Gmail_Bridge"
+        estado_envio = "enviando" if db_path is not None else "simulado"
+    elif will_send_smtp:
         canal = "SMTP"
         estado_envio = "enviando" if db_path is not None else "simulado"
 
@@ -160,21 +169,42 @@ def enviar_notificacion_correo(
     )
     notif_id = cur.lastrowid
 
-    if will_send_smtp and db_path is not None:
+    if (will_send_bridge or will_send_smtp) and db_path is not None:
         def _send_async():
             new_estado = "enviado"
             new_status = 200
             err_msg = None
             try:
-                msg = EmailMessage()
-                msg["Subject"] = asunto
-                msg["From"] = smtp_user
-                msg["To"] = destinatario_email
-                msg.set_content(cuerpo)
-                with smtplib.SMTP(smtp_host, smtp_port, timeout=6) as server:
-                    server.starttls()
-                    server.login(smtp_user, smtp_pass)
-                    server.send_message(msg)
+                if will_send_bridge:
+                    body_bytes = json.dumps(
+                        {
+                            "secret": bridge_secret,
+                            "to": destinatario_email,
+                            "subject": asunto,
+                            "body": cuerpo,
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    req = urllib.request.Request(
+                        bridge_url,
+                        data=body_bytes,
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=8) as resp:
+                        resp_data = json.loads(resp.read().decode("utf-8") or "{}")
+                        if not resp_data.get("ok"):
+                            raise RuntimeError(resp_data.get("error") or "Error en Google Apps Script")
+                else:
+                    msg = EmailMessage()
+                    msg["Subject"] = asunto
+                    msg["From"] = smtp_user
+                    msg["To"] = destinatario_email
+                    msg.set_content(cuerpo)
+                    with smtplib.SMTP(smtp_host, smtp_port, timeout=6) as server:
+                        server.starttls()
+                        server.login(smtp_user, smtp_pass)
+                        server.send_message(msg)
             except Exception as exc:
                 new_estado = "error_smtp_respaldo"
                 new_status = 500
@@ -1228,6 +1258,30 @@ def get_dashboard(db_path, actor: dict[str, Any]) -> dict[str, Any]:
         }
     finally:
         conn.close()
+
+
+def get_gmail_inbox(limit: int = 5) -> dict[str, Any]:
+    """Consulta la bandeja real de Gmail mediante el puente Google Apps Script (HTTPS)."""
+    bridge_url = (os.environ.get("GMAIL_BRIDGE_URL") or "").strip()
+    if not bridge_url:
+        return {"ok": True, "configured": False, "unread": 0, "items": []}
+    bridge_secret = (os.environ.get("GMAIL_BRIDGE_SECRET") or "cobranzapro-jaen-2026").strip()
+    sep = "&" if "?" in bridge_url else "?"
+    url = f"{bridge_url}{sep}limit={int(limit)}&secret={urllib.parse.quote(bridge_secret)}"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8") or "{}")
+            if not data.get("ok"):
+                return {"ok": False, "configured": True, "error": data.get("error") or "Error leyendo Gmail", "items": []}
+            return {
+                "ok": True,
+                "configured": True,
+                "unread": int(data.get("unread") or 0),
+                "items": data.get("items") or [],
+            }
+    except Exception as exc:
+        return {"ok": False, "configured": True, "error": str(exc), "items": []}
 
 
 def list_notificaciones(db_path, actor: dict[str, Any], tipo: str = "", q: str = "") -> list[dict[str, Any]]:

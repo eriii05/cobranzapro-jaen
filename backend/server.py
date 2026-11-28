@@ -28,6 +28,7 @@ from .services import (
     get_dashboard,
     get_empresa_config,
     get_factura_detalle,
+    get_gmail_inbox,
     list_audit_logs,
     list_clientes,
     list_facturas,
@@ -314,6 +315,10 @@ def make_handler(db_path: Path, frontend_dir: Path):
                 if method == "GET" and path == "/api/v1/notificaciones":
                     actor = self._require_auth()
                     self._send_json({"items": list_notificaciones(db_path, actor, query.get("tipo", ""), query.get("q", ""))}, 200)
+                    return
+                if method == "GET" and path == "/api/v1/gmail/inbox":
+                    self._require_auth(ROLES_STAFF)
+                    self._send_json(get_gmail_inbox(5), 200)
                     return
                 if method == "GET" and path == "/api/v1/auditoria":
                     self._require_auth(ROLES_GESTION)
