@@ -18,6 +18,7 @@ const toastRoot = document.querySelector("#toast-root");
 
 let currentUser = null;
 let currentPage = "dashboard";
+let sidebarCollapsed = localStorage.getItem("sidebar_collapsed") === "1";
 let empresaInfo = {
   nombre_sistema: "CobranzaPro",
   titulo_hero: "Gestión de Cobranzas y Pagos",
@@ -332,18 +333,21 @@ function renderShell() {
   appEl.innerHTML = `
     <div class="app-shell">
       <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
-      <aside class="sidebar" id="sidebar">
+      <aside class="sidebar ${sidebarCollapsed ? "collapsed" : ""}" id="sidebar">
         <div class="sidebar-header">
-          <div class="auth-brand" style="font-size:1.05rem;">
-            <div class="brand-badge" style="width:32px; height:32px; font-size:0.85rem;">${esc(iniciales)}</div>
-            <span>${esc(marca)}</span>
+          <div class="auth-brand" style="font-size:1.02rem;" title="${esc(marca)}">
+            <div class="brand-badge" style="width:34px; height:34px; font-size:0.88rem; flex-shrink:0;">${esc(iniciales)}</div>
+            <span class="brand-title">${esc(marca)}</span>
           </div>
+          <button type="button" class="sidebar-collapse-btn" id="sidebar-collapse-btn" title="${sidebarCollapsed ? "Expandir menú" : "Contraer menú"}">
+            ${sidebarCollapsed ? "»" : "«"}
+          </button>
         </div>
         <nav class="sidebar-nav">
           ${menu
             .map(
               (m) => `
-            <button class="nav-item ${currentPage === m.id ? "active" : ""}" data-page="${m.id}">
+            <button class="nav-item ${currentPage === m.id ? "active" : ""}" data-page="${m.id}" title="${esc(m.label)}">
               ${ICONS[m.id] || ""}
               <span>${esc(m.label)}</span>
             </button>`
@@ -351,9 +355,14 @@ function renderShell() {
             .join("")}
         </nav>
         <div class="sidebar-footer">
-          <div style="font-weight:700; color:#fff;">${esc(currentUser.nombre_completo)}</div>
-          <div style="color:#94a3b8; margin-bottom:0.65rem;">${esc(rolLabel(currentUser.rol))}</div>
-          <button class="btn btn-outline btn-sm" id="logout-btn" style="width:100%; background:#1e293b; color:#fff; border-color:#334155;">Cerrar Sesión</button>
+          <div class="sidebar-user-info">
+            <div style="font-weight:700; color:#fff;">${esc(currentUser.nombre_completo)}</div>
+            <div style="color:#94a3b8; margin-bottom:0.65rem;">${esc(rolLabel(currentUser.rol))}</div>
+          </div>
+          <button class="btn btn-outline btn-sm" id="logout-btn" title="Cerrar Sesión" style="width:100%; background:#1e293b; color:#fff; border-color:#334155; display:flex; align-items:center; justify-content:center; gap:0.4rem;">
+            <span style="font-size:0.95rem; line-height:1;">⎋</span>
+            <span class="logout-label">Cerrar Sesión</span>
+          </button>
         </div>
       </aside>
 
@@ -383,6 +392,12 @@ function renderShell() {
   };
   appEl.querySelector("#menu-toggle").addEventListener("click", () => toggleMenu());
   appEl.querySelector("#sidebar-backdrop").addEventListener("click", () => toggleMenu(false));
+  appEl.querySelector("#sidebar-collapse-btn")?.addEventListener("click", () => {
+    sidebarCollapsed = !sidebarCollapsed;
+    localStorage.setItem("sidebar_collapsed", sidebarCollapsed ? "1" : "0");
+    renderShell();
+    renderPage();
+  });
 
   appEl.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
