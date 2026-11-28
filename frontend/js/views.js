@@ -1540,7 +1540,7 @@ export async function renderGestiones(root, user, { openModal, closeModal, toast
                           compHtml = `<span class="muted">${esc(g.fecha_compromiso)} (Pagado)</span>`;
                         }
                         return `
-                  <tr data-letter="${esc(firstLetter(f.cliente_nombre))}">
+                  <tr>
                     <td class="nowrap">${esc(fechaFmt)}</td>
                     <td class="nowrap"><strong>${esc(g.numero_factura)}</strong><br><span class="muted">Saldo: ${money(g.saldo_pendiente)}</span></td>
                     <td>${esc(g.cliente_nombre)}<br><span class="muted">${esc(g.cliente_documento)}</span></td>
@@ -1552,10 +1552,8 @@ export async function renderGestiones(root, user, { openModal, closeModal, toast
                       })
                       .join("")
               }
-              </tbody>
-            </table>
-          </div>
-          ${buildAlphaRail(items, (f) => f.cliente_nombre, activeLetter)}
+            </tbody>
+          </table>
         </div>
       </div>
     `;
