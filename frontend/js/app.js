@@ -1,4 +1,5 @@
 import { apiRequest, clearSession, downloadFile, esc, getSavedUser, getToken, money, rolLabel } from "./api.js";
+import { mountAssistant } from "./assistant.js";
 import { renderAuthView } from "./authView.js";
 import { ICONS } from "./icons.js";
 import {
@@ -19,6 +20,7 @@ const toastRoot = document.querySelector("#toast-root");
 let currentUser = null;
 let currentPage = "dashboard";
 let sidebarCollapsed = localStorage.getItem("sidebar_collapsed") === "1";
+let assistantCtrl = null;
 let empresaInfo = {
   nombre_sistema: "CobranzaPro",
   titulo_hero: "Gestión de Cobranzas y Pagos",
@@ -252,50 +254,6 @@ function openPayModal(factura, onSuccess, facturaOptions = null) {
   });
 }
 
-function openHelpModal(rol) {
-  const esCliente = rol === "cliente";
-  const body = esCliente
-    ? `
-      <div style="line-height:1.65; font-size:0.92rem;">
-        <p style="margin-bottom:0.85rem;">¡Hola! Desde este portal puedes ver tus deudas pendientes y pagar sin hacer colas:</p>
-        <div style="background:var(--surface-alt); padding:0.85rem; border-radius:8px; margin-bottom:0.75rem;">
-          <strong>1. Revisa tus deudas:</strong> En <strong>Inicio</strong> o <strong>Mis Deudas / Facturas</strong> ves cuánto debes y cuándo vence cada factura.
-        </div>
-        <div style="background:var(--surface-alt); padding:0.85rem; border-radius:8px; margin-bottom:0.75rem;">
-          <strong>2. Paga todo o por partes:</strong> Dale al botón verde <strong>Pagar</strong>, elige el monto (total o abono) y tu método (Yape/Plin, transferencia, tarjeta o efectivo).
-        </div>
-        <div style="background:var(--surface-alt); padding:0.85rem; border-radius:8px;">
-          <strong>3. Descarga tu recibo:</strong> Apenas pagas, puedes bajar tu constancia en <strong>PDF</strong> y te llega el aviso en <strong>Mis Correos</strong>.
-        </div>
-      </div>
-    `
-    : `
-      <div style="line-height:1.65; font-size:0.9rem;">
-        <p style="margin-bottom:0.85rem;">Este sistema ordena todo el ciclo de ventas al crédito y cobranza en <strong>4 pasos simples</strong>:</p>
-        <div style="background:var(--surface-alt); padding:0.75rem 0.9rem; border-radius:8px; margin-bottom:0.65rem;">
-          <strong>Paso 1 — Clientes:</strong> Registras a la persona o empresa con su DNI o RUC (el sistema revisa que no esté repetido).
-        </div>
-        <div style="background:var(--surface-alt); padding:0.75rem 0.9rem; border-radius:8px; margin-bottom:0.65rem;">
-          <strong>Paso 2 — Facturas y Deudas:</strong> Creas la deuda con fecha límite. Sola cambia de color: <em>Vigente</em>, <em>Por vencer</em>, <em>Vencida</em> o <em>Crítica</em> (+30 días).
-        </div>
-        <div style="background:var(--surface-alt); padding:0.75rem 0.9rem; border-radius:8px; margin-bottom:0.65rem;">
-          <strong>Paso 3 — Seguimiento Cobros:</strong> Si alguien se atrasa, miras la cola urgente, lo contactas y anotas qué respondió (o le envías correo).
-        </div>
-        <div style="background:var(--surface-alt); padding:0.75rem 0.9rem; border-radius:8px;">
-          <strong>Paso 4 — Pagos y Recibos PDF:</strong> Registras el pago completo o abono parcial, baja su deuda al instante, sale su <strong>recibo PDF</strong> y se guarda la confirmación en <strong>Bandeja de Correos</strong>.
-        </div>
-      </div>
-    `;
-  openModal(
-    "¿Cómo funciona el sistema?",
-    `${body}
-     <div class="flex-gap" style="justify-content:flex-end; margin-top:1rem;">
-       <button type="button" class="btn btn-primary" id="help-close-btn">¡Entendido!</button>
-     </div>`
-  );
-  document.querySelector("#help-close-btn").addEventListener("click", closeModal);
-}
-
 function getMenuItems(rol) {
   if (rol === "cliente") {
     return [
@@ -376,7 +334,10 @@ function renderShell() {
             </div>
           </div>
           <div class="flex-gap">
-            <button type="button" class="btn btn-outline btn-sm" id="help-guide-btn">? Guía Rápida</button>
+            <button type="button" class="btn btn-outline btn-sm cobrin-trigger-btn" id="assistant-toggle-btn" title="Abrir Asistente IA Cobrín">
+              ${assistantCtrl ? assistantCtrl.mascotSvg : ""}
+              <span>Asistente IA</span>
+            </button>
             <span class="badge badge-blue">${esc(rolLabel(currentUser.rol))}</span>
             <span class="muted">v${esc(empresaInfo.version_sistema || "1.5.0")}</span>
           </div>
@@ -407,8 +368,24 @@ function renderShell() {
     });
   });
 
-  appEl.querySelector("#help-guide-btn")?.addEventListener("click", () => {
-    openHelpModal(currentUser.rol);
+  if (!assistantCtrl) {
+    assistantCtrl = mountAssistant(
+      document.body,
+      () => currentUser,
+      (page) => {
+        currentPage = page;
+        renderShell();
+        renderPage();
+      }
+    );
+    const btnSlot = appEl.querySelector("#assistant-toggle-btn");
+    if (btnSlot && !btnSlot.querySelector("svg")) {
+      btnSlot.insertAdjacentHTML("afterbegin", assistantCtrl.mascotSvg);
+    }
+  }
+
+  appEl.querySelector("#assistant-toggle-btn")?.addEventListener("click", () => {
+    assistantCtrl?.toggle();
   });
 
   appEl.querySelector("#logout-btn").addEventListener("click", () => {

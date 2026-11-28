@@ -1683,11 +1683,11 @@ export async function renderNotificaciones(root, { toast } = {}) {
     cobrador: "Cobrador",
   };
 
-  async function load() {
+  async function load(forceGmail = false) {
     const [res, emp, gmail] = await Promise.all([
       apiRequest(`/notificaciones?tipo=${encodeURIComponent(tipo)}&q=${encodeURIComponent(q)}`),
       apiRequest("/empresa-publica").catch(() => ({})),
-      apiRequest("/gmail/inbox").catch(() => ({ ok: false, configured: false, items: [] })),
+      apiRequest(`/gmail/inbox${forceGmail ? "?force=1" : ""}`).catch(() => ({ ok: false, configured: false, items: [] })),
     ]);
     const remitente = emp.email_contacto || "cobranzas@corporacionjaen.pe";
 
@@ -1822,7 +1822,7 @@ export async function renderNotificaciones(root, { toast } = {}) {
       </div>
     `;
 
-    root.querySelector("#gmail-refresh-btn")?.addEventListener("click", () => load());
+    root.querySelector("#gmail-refresh-btn")?.addEventListener("click", () => load(true));
     root.querySelector("#notif-filter-btn").addEventListener("click", () => {
       q = root.querySelector("#notif-q").value;
       tipo = root.querySelector("#notif-tipo").value;
