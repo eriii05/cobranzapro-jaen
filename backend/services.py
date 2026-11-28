@@ -7,6 +7,7 @@ import re
 import secrets
 import smtplib
 import sqlite3
+import threading
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any
@@ -111,8 +112,9 @@ def enviar_notificacion_correo(
     id_cliente: int | None = None,
     id_factura: int | None = None,
     id_pago: int | None = None,
+    db_path: Any = None,
 ) -> dict[str, Any]:
-    """Envía correo vía SMTP si está habilitado o registra en bandeja interoperable auditada."""
+    """Envía correo vía SMTP en segundo plano si está habilitado o registra en bandeja auditada."""
     cfg = get_empresa_config(conn)
     canal = "Bandeja_Simulada_API"
     estado_envio = "simulado"
@@ -127,24 +129,10 @@ def enviar_notificacion_correo(
     smtp_pass = cfg.get("smtp_password") or os.environ.get("SMTP_PASSWORD", "")
     smtp_on = bool(cfg.get("smtp_habilitado")) or bool(os.environ.get("SMTP_USER") and os.environ.get("SMTP_PASSWORD"))
 
-    if smtp_on and smtp_host and smtp_user:
+    will_send_smtp = bool(smtp_on and smtp_host and smtp_user)
+    if will_send_smtp:
         canal = "SMTP"
-        try:
-            msg = EmailMessage()
-            msg["Subject"] = asunto
-            msg["From"] = smtp_user
-            msg["To"] = destinatario_email
-            msg.set_content(cuerpo)
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
-                server.starttls()
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-            estado_envio = "enviado"
-            http_status = 200
-        except Exception as exc:
-            estado_envio = "error_smtp_respaldo"
-            http_status = 500
-            payload_safe["error_smtp"] = str(exc)
+        estado_envio = "enviando" if db_path is not None else "simulado"
 
     now = datetime.now().isoformat(timespec="seconds")
     cur = conn.execute(
@@ -170,8 +158,53 @@ def enviar_notificacion_correo(
             now,
         ),
     )
+    notif_id = cur.lastrowid
+
+    if will_send_smtp and db_path is not None:
+        def _send_async():
+            new_estado = "enviado"
+            new_status = 200
+            err_msg = None
+            try:
+                msg = EmailMessage()
+                msg["Subject"] = asunto
+                msg["From"] = smtp_user
+                msg["To"] = destinatario_email
+                msg.set_content(cuerpo)
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=6) as server:
+                    server.starttls()
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(msg)
+            except Exception as exc:
+                new_estado = "error_smtp_respaldo"
+                new_status = 500
+                err_msg = str(exc)
+
+            try:
+                upd_conn = get_connection(db_path)
+                try:
+                    if err_msg:
+                        payload_err = dict(payload_safe)
+                        payload_err["error_smtp"] = err_msg
+                        upd_conn.execute(
+                            "UPDATE notificaciones SET estado_envio = ?, http_status = ?, payload_json = ? WHERE id_notificacion = ?",
+                            (new_estado, new_status, json.dumps(payload_err, ensure_ascii=False), notif_id),
+                        )
+                    else:
+                        upd_conn.execute(
+                            "UPDATE notificaciones SET estado_envio = ?, http_status = ? WHERE id_notificacion = ?",
+                            (new_estado, new_status, notif_id),
+                        )
+                    upd_conn.commit()
+                finally:
+                    upd_conn.close()
+            except Exception:
+                pass
+
+        threading.Thread(target=_send_async, daemon=True).start()
+
     return {
-        "id_notificacion": cur.lastrowid,
+        "id_notificacion": notif_id,
         "destinatario_email": destinatario_email,
         "canal": canal,
         "estado_envio": estado_envio,
@@ -967,6 +1000,7 @@ def registrar_pago(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict
                 f"Atentamente,\n{cfg.get('nombre_empresa', 'Área de Cobranzas')}"
             ),
             payload=payload,
+            db_path=db_path,
         )
 
         # Notificación al Jefe de Cobranzas (R-06)
@@ -985,6 +1019,7 @@ def registrar_pago(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict
                 f"Monto: S/ {monto:.2f} | Método: {metodo_pago} | Saldo restante: S/ {nuevo_saldo:.2f}."
             ),
             payload=payload,
+            db_path=db_path,
         )
 
         log_audit(conn, actor["sub"], "REGISTRAR_PAGO", "pagos", id_pago, f"Pago {codigo_op} S/ {monto:.2f} a {factura['numero_factura']}")
@@ -1114,6 +1149,7 @@ def enviar_recordatorio_factura(db_path, actor: dict[str, Any], id_factura: int)
                 "saldo_pendiente": float(f["saldo_pendiente"]),
                 "fecha_vencimiento": f["fecha_vencimiento"],
             },
+            db_path=db_path,
         )
         now = datetime.now().isoformat(timespec="seconds")
         conn.execute(

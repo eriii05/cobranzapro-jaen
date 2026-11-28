@@ -1723,6 +1723,8 @@ export async function renderNotificaciones(root, { toast } = {}) {
                   <span class="badge ${n.http_status === 200 ? "badge-green" : "badge-red"}">${
                     n.estado_envio === "enviado"
                       ? "Enviado (Gmail / SMTP)"
+                      : n.estado_envio === "enviando"
+                      ? "Enviando (Gmail / SMTP)..."
                       : n.http_status === 200
                       ? "Enviado (Simulado)"
                       : "Error SMTP (Respaldo)"
