@@ -62,7 +62,7 @@ const STOP_WORDS = new Set([
   "soy", "tiene", "tengo", "del", "las", "los", "una", "uno", "con", "por", "que",
 ]);
 
-async function findClienteInQuery(queryNorm) {
+async function findClientesInQuery(queryNorm) {
   try {
     const res = await apiRequest("/clientes");
     const items = res.items || [];
@@ -70,24 +70,25 @@ async function findClienteInQuery(queryNorm) {
       .replace(/[^a-z0-9\s]/g, " ")
       .split(/\s+/)
       .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
-    if (tokens.length === 0) return null;
+    if (tokens.length === 0) return [];
 
-    let bestCli = null;
-    let bestHits = 0;
+    const scored = [];
     for (const c of items) {
       const hay = norm(`${c.razon_social_o_nombre} ${c.documento} ${c.email}`);
       let hits = 0;
       for (const t of tokens) {
         if (hay.includes(t)) hits += t.length >= 6 ? 2 : 1;
       }
-      if (hits > bestHits) {
-        bestHits = hits;
-        bestCli = c;
-      }
+      if (hits > 0) scored.push({ cli: c, hits });
     }
-    return bestHits >= 1 ? bestCli : null;
+    if (scored.length === 0) return [];
+    const maxHits = Math.max(...scored.map((s) => s.hits));
+    return scored
+      .filter((s) => s.hits >= maxHits)
+      .slice(0, 5)
+      .map((s) => s.cli);
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -122,18 +123,34 @@ async function resolveAssistantReply(question, user) {
     };
   }
 
-  // 4. Búsqueda directa de un cliente por nombre o DNI/RUC (solo staff)
+  // 4. Búsqueda directa de uno o varios clientes por nombre o DNI/RUC (solo staff)
   if (!esCliente && !/^(como|tutorial|tour|guia)\b/.test(q)) {
-    const cli = await findClienteInQuery(q);
-    if (cli) {
+    const matches = await findClientesInQuery(q);
+    if (matches.length === 1) {
+      const cli = matches[0];
       const deudaTxt = Number(cli.deuda_total || 0) > 0 ? money(cli.deuda_total) : "S/ 0.00 (Sin deuda)";
       return {
         text: `Encontré a **${cli.razon_social_o_nombre}**:\n• **${cli.tipo_documento}:** ${cli.documento}\n• **Riesgo:** ${cli.categoria_riesgo}\n• **Facturas pendientes:** ${cli.facturas_pendientes}\n• **Deuda total:** ${deudaTxt}\n• **Contacto:** ${cli.email}${cli.telefono ? ` · Tel: ${cli.telefono}` : ""}`,
-        action: {
-          label: `Ver información de ${cli.razon_social_o_nombre.split(" ")[0]}`,
+        actions: [
+          {
+            label: `Ver información de ${cli.razon_social_o_nombre.split(" ")[0]}`,
+            page: "clientes",
+            openClienteId: cli.id_cliente,
+          },
+        ],
+      };
+    }
+    if (matches.length > 1) {
+      const lista = matches
+        .map((c) => `• **${c.razon_social_o_nombre}** (${c.tipo_documento} ${c.documento}) — Deuda: ${money(c.deuda_total || 0)}`)
+        .join("\n");
+      return {
+        text: `Encontré **${matches.length} clientes** que coinciden con tu búsqueda. ¿Cuál quieres abrir?\n${lista}`,
+        actions: matches.map((c) => ({
+          label: `Ver ${c.razon_social_o_nombre.split(" ").slice(0, 2).join(" ")} (${c.documento})`,
           page: "clientes",
-          openClienteId: cli.id_cliente,
-        },
+          openClienteId: c.id_cliente,
+        })),
       };
     }
   }
@@ -231,20 +248,73 @@ async function resolveAssistantReply(question, user) {
 function getTourSteps(rol) {
   if (rol === "cliente") {
     return [
-      { page: "dashboard", title: "1. Tu Resumen Personal", text: "¡Bienvenido! Aquí ves de un vistazo cuánto debes, cuánto ya pagaste y un acceso directo a WhatsApp por si tienes dudas." },
-      { page: "facturas", title: "2. Mis Deudas / Facturas", text: "Aquí están todas tus facturas con su fecha de vencimiento. Con el botón verde Pagar puedes abonar por partes o cancelar el total." },
-      { page: "pagos", title: "3. Mis Pagos y Recibos PDF", text: "Cada pago que realizas queda registrado aquí y puedes descargar tu constancia oficial en PDF en cualquier momento." },
-      { page: "notificaciones", title: "4. Mis Correos", text: "Aquí recibes las confirmaciones de pago y recordatorios enviados por la empresa." },
+      {
+        page: "dashboard",
+        title: "1. Tu Resumen Personal",
+        text: "Esta es tu pantalla principal. Aquí ves de forma sencilla cuánto debes en total, cuánto ya pagaste y si tienes alguna factura atrasada. También tienes un botón verde para escribirnos directo por WhatsApp si necesitas ayuda.",
+      },
+      {
+        page: "facturas",
+        title: "2. Mis Deudas / Facturas",
+        text: "Aquí aparece el listado de todas tus compras o cuotas pendientes con su fecha límite. Si quieres pagar todo o solo una parte (abono), presiona el botón verde 'Pagar' en la fila de tu factura.",
+      },
+      {
+        page: "pagos",
+        title: "3. Mis Pagos y Recibos PDF",
+        text: "Cada vez que pagas una cuota, aquí queda guardado tu comprobante para siempre. Puedes presionar 'PDF' en cualquier momento para descargar tu constancia oficial.",
+      },
+      {
+        page: "notificaciones",
+        title: "4. Mis Correos",
+        text: "Aquí puedes revisar todos los avisos y confirmaciones de pago que la empresa te ha enviado a tu correo electrónico.",
+      },
     ];
   }
-  return [
-    { page: "dashboard", title: "1. Inicio (Panel Gerencial)", text: "¡Bienvenido al Tour! Aquí ves los KPIs en vivo: cuánto falta cobrar, cuánto se recaudó, deudas atrasadas y gráficos de cartera." },
-    { page: "clientes", title: "2. Gestión de Clientes", text: "Aquí registras clientes con DNI (8) o RUC (11) validados al instante. Puedes ordenar, saltar con las letras A–Z y abrir su Ficha 360." },
-    { page: "facturas", title: "3. Facturas y Deudas", text: "Emite nuevas facturas con plazos rápidos (+15d, +30d...), controla riesgos Críticos y cobra, recuerda o anula con los botones alineados." },
-    { page: "gestiones", title: "4. Seguimiento de Cobros", text: "Cola automática de deudas urgentes. Puedes anotar llamadas/compromisos (máx. 30 días), enviar correo o abrir WhatsApp directo al cliente." },
-    { page: "pagos", title: "5. Pagos y Recibos PDF", text: "Registra abonos parciales o totales (validados contra el saldo) y descarga al instante el comprobante en PDF." },
-    { page: "notificaciones", title: "6. Bandeja + Widget Gmail", text: "¡Aquí ves tu Widget Principal de Gmail en vivo y todo el historial de correos enviados automáticamente por el sistema!" },
+  const steps = [
+    {
+      page: "dashboard",
+      title: "1. Inicio (Resumen del Negocio)",
+      text: "Si es tu primer día, empieza aquí: los 4 cuadros de arriba te dicen cuánto dinero falta cobrar, cuánto ya entró, cuánto está atrasado y cuántos clientes tienes. Los gráficos de abajo muestran si la mayoría de tus clientes están al día o en mora.",
+    },
+    {
+      page: "clientes",
+      title: "2. Clientes (Tu Cartera)",
+      text: "Antes de fiar o emitir una factura, registra aquí al cliente con '+ Nuevo Cliente'. Solo pones su DNI (8 dígitos) o RUC (11 dígitos) y el sistema verifica que no falten números. Puedes buscar por nombre, ordenar por deuda o saltar rápido con las letras A–Z de la derecha.",
+    },
+    {
+      page: "facturas",
+      title: "3. Facturas y Deudas por Cobrar",
+      text: "Aquí creas las deudas con '+ Nueva Factura'. El sistema no deja emitir créditos a clientes en riesgo Crítico, pone la fecha de hoy automáticamente y te da botones rápidos (+15d, +30d...) para elegir el vencimiento. En cada fila tienes 3 botones ordenados: Pagar, Recordar y Anular.",
+    },
+    {
+      page: "gestiones",
+      title: "4. Seguimiento de Cobros (Cobrador)",
+      text: "Esta lista muestra automáticamente a los clientes vencidos o por vencer que debes contactar hoy. Puedes anotar si llamaste o visitaste ('Registrar Contacto' con fecha compromiso máx. 30 días), enviarles un correo o abrirles WhatsApp con el mensaje ya escrito.",
+    },
+    {
+      page: "pagos",
+      title: "5. Pagos, Abonos y Recibos PDF",
+      text: "Cuando un cliente te paga (completo o por partes), lo registras con '+ Registrar Pago / Abono'. El sistema no deja ingresar montos mayores a la deuda, actualiza el saldo al instante y genera un recibo PDF descargable.",
+    },
+    {
+      page: "notificaciones",
+      title: "6. Bandeja de Correos + Widget Gmail",
+      text: "Arriba ves una vista previa en vivo de tu Gmail conectado (puedes refrescarlo con '↻ Actualizar'), y abajo queda el historial completo de todos los correos que el sistema envió automáticamente al registrar pagos o recordatorios.",
+    },
+    {
+      page: "reportes",
+      title: "7. Reportes Excel y PDF",
+      text: "Si tu jefe o docente te pide un informe, aquí descargas toda la cartera de cobranzas en un clic: en Excel (.xlsx) para editar en tabla o en PDF ejecutivo listo para imprimir.",
+    },
   ];
+  if (rol === "admin" || rol === "jefe_cobranza") {
+    steps.push({
+      page: "configuracion",
+      title: "8. Usuarios y Ajustes del Sistema",
+      text: "Solo para administradores/jefes: aquí creas cuentas para tu equipo (cobradores, jefes), cambias el nombre o logo de tu empresa, configuras el porcentaje de mora diaria, conectas Gmail y hasta puedes restaurar los datos demo si quieres practicar.",
+    });
+  }
+  return steps;
 }
 
 export function mountAssistant(containerEl, getUser, navigate) {
@@ -265,11 +335,11 @@ export function mountAssistant(containerEl, getUser, navigate) {
           <div class="muted" style="font-size:0.73rem;" id="cobrin-kb-status">En línea</div>
         </div>
       </div>
-      <div class="flex-gap" style="gap:0.25rem;">
+      <div class="flex-gap" style="gap:0.35rem; flex-wrap:nowrap;">
         <button type="button" class="btn btn-outline btn-sm" id="cobrin-tour-btn" title="Iniciar tutorial paso a paso">Tour</button>
         <button type="button" class="btn btn-outline btn-sm" id="cobrin-clear-btn" title="Limpiar chat">Limpiar</button>
-        <button type="button" class="modal-close" id="cobrin-min-btn" title="Minimizar chat (estilo Messenger)" aria-label="Minimizar">–</button>
-        <button type="button" class="modal-close" id="cobrin-close-btn" title="Cerrar" aria-label="Cerrar">×</button>
+        <button type="button" class="cobrin-icon-btn min" id="cobrin-min-btn" title="Minimizar chat" aria-label="Minimizar">–</button>
+        <button type="button" class="cobrin-icon-btn close" id="cobrin-close-btn" title="Cerrar chat" aria-label="Cerrar">×</button>
       </div>
     </div>
     <div class="cobrin-messages" id="cobrin-messages"></div>
@@ -381,21 +451,28 @@ export function mountAssistant(containerEl, getUser, navigate) {
       .replace(/\n/g, "<br>");
     bubble.innerHTML = `<div class="cobrin-bubble">${formatted}</div>`;
 
-    if (extra.action) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "btn btn-primary btn-sm";
-      btn.style.marginTop = "0.4rem";
-      btn.textContent = extra.action.label;
-      btn.addEventListener("click", () => {
-        if (extra.action.openClienteId) {
-          sessionStorage.setItem("cobrin_open_cliente_id", String(extra.action.openClienteId));
-        }
-        drawer.classList.remove("open");
-        dock.classList.add("visible");
-        navigate(extra.action.page);
-      });
-      bubble.appendChild(btn);
+    const actionList = extra.actions || (extra.action ? [extra.action] : []);
+    if (actionList.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "flex-gap";
+      wrap.style.marginTop = "0.45rem";
+      for (const act of actionList) {
+        if (!act) continue;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-primary btn-sm";
+        btn.textContent = act.label;
+        btn.addEventListener("click", () => {
+          if (act.openClienteId) {
+            sessionStorage.setItem("cobrin_open_cliente_id", String(act.openClienteId));
+          }
+          drawer.classList.remove("open");
+          dock.classList.add("visible");
+          navigate(act.page);
+        });
+        wrap.appendChild(btn);
+      }
+      bubble.appendChild(wrap);
     }
 
     if (extra.unknownFor) {
