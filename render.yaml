@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: cobranzapro-jaen
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m backend.server
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: COBRANZA_SECRET_KEY
+        generateValue: true
