@@ -1,5 +1,7 @@
 """Capa de lógica de negocio: validaciones, cobranzas, pagos e interoperabilidad."""
 
+import base64
+import html as html_lib
 import json
 import math
 import os
@@ -116,15 +118,26 @@ def enviar_notificacion_correo(
     id_factura: int | None = None,
     id_pago: int | None = None,
     db_path: Any = None,
+    attach_pago_id: int | None = None,
+    actor_for_pdf: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Envía correo vía SMTP en segundo plano si está habilitado o registra en bandeja auditada."""
+    """Envía correo vía SMTP/Apps Script en segundo plano con HTML profesional y PDF adjunto opcional."""
     cfg = get_empresa_config(conn)
+    empresa_nombre = cfg.get("nombre_empresa") or "Corporación Financiera & Comercial Jaén S.A.C."
     canal = "Bandeja_Simulada_API"
     estado_envio = "simulado"
     http_status = 200
     payload_safe = dict(payload)
     payload_safe["timestamp_iso"] = datetime.now().isoformat(timespec="seconds")
     payload_safe["destinatario"] = destinatario_email
+
+    cuerpo_html = (
+        f"<div style='font-family:Arial,sans-serif;max-width:580px;margin:0 auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;'>"
+        f"<div style='background:#1a3c6b;color:#fff;padding:14px 20px;font-weight:bold;font-size:15px;'>{html_lib.escape(empresa_nombre)}</div>"
+        f"<div style='padding:18px 20px;color:#1e293b;font-size:14px;line-height:1.6;white-space:pre-line;'>{html_lib.escape(cuerpo)}</div>"
+        f"<div style='background:#f8fafc;padding:10px 20px;color:#64748b;font-size:12px;border-top:1px solid #e2e8f0;'>Mensaje automático de notificación transaccional — {html_lib.escape(empresa_nombre)}</div>"
+        f"</div>"
+    )
 
     bridge_url = (os.environ.get("GMAIL_BRIDGE_URL") or "").strip()
     bridge_secret = (os.environ.get("GMAIL_BRIDGE_SECRET") or "cobranzapro-jaen-2026").strip()
@@ -174,33 +187,47 @@ def enviar_notificacion_correo(
             new_estado = "enviado"
             new_status = 200
             err_msg = None
+            att_bytes = None
+            att_name = None
+            if attach_pago_id and actor_for_pdf:
+                try:
+                    from .exports import generar_comprobante_pago_pdf
+                    att_bytes, att_name = generar_comprobante_pago_pdf(db_path, actor_for_pdf, attach_pago_id)
+                except Exception:
+                    att_bytes, att_name = None, None
             try:
                 if will_send_bridge:
-                    body_bytes = json.dumps(
-                        {
-                            "secret": bridge_secret,
-                            "to": destinatario_email,
-                            "subject": asunto,
-                            "body": cuerpo,
-                        },
-                        ensure_ascii=False,
-                    ).encode("utf-8")
+                    req_payload: dict[str, Any] = {
+                        "secret": bridge_secret,
+                        "to": destinatario_email,
+                        "subject": asunto,
+                        "body": cuerpo,
+                        "html": cuerpo_html,
+                        "sender_name": empresa_nombre,
+                    }
+                    if att_bytes and att_name:
+                        req_payload["attachment_name"] = att_name
+                        req_payload["attachment_b64"] = base64.b64encode(att_bytes).decode("ascii")
+                    body_bytes = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
                     req = urllib.request.Request(
                         bridge_url,
                         data=body_bytes,
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=8) as resp:
+                    with urllib.request.urlopen(req, timeout=10) as resp:
                         resp_data = json.loads(resp.read().decode("utf-8") or "{}")
                         if not resp_data.get("ok"):
                             raise RuntimeError(resp_data.get("error") or "Error en Google Apps Script")
                 else:
                     msg = EmailMessage()
                     msg["Subject"] = asunto
-                    msg["From"] = smtp_user
+                    msg["From"] = f"{empresa_nombre} <{smtp_user}>"
                     msg["To"] = destinatario_email
                     msg.set_content(cuerpo)
+                    msg.add_alternative(cuerpo_html, subtype="html")
+                    if att_bytes and att_name:
+                        msg.add_attachment(att_bytes, maintype="application", subtype="pdf", filename=att_name)
                     with smtplib.SMTP(smtp_host, smtp_port, timeout=6) as server:
                         server.starttls()
                         server.login(smtp_user, smtp_pass)
@@ -1026,11 +1053,14 @@ def registrar_pago(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict
             cuerpo=(
                 f"Estimado(a) {factura['cliente_nombre']},\n\n"
                 f"Confirmamos la recepción de su pago {codigo_op} por S/ {monto:.2f} mediante {metodo_pago}.\n"
-                f"Factura: {factura['numero_factura']} | Nuevo saldo pendiente: S/ {nuevo_saldo:.2f} ({nuevo_estado}).\n\n"
+                f"Factura: {factura['numero_factura']} | Nuevo saldo pendiente: S/ {nuevo_saldo:.2f} ({nuevo_estado}).\n"
+                f"Adjuntamos su constancia oficial de pago en formato PDF.\n\n"
                 f"Atentamente,\n{cfg.get('nombre_empresa', 'Área de Cobranzas')}"
             ),
             payload=payload,
             db_path=db_path,
+            attach_pago_id=id_pago,
+            actor_for_pdf=actor,
         )
 
         # Notificación al Jefe de Cobranzas (R-06)
@@ -1311,7 +1341,12 @@ def list_notificaciones(db_path, actor: dict[str, Any], tipo: str = "", q: str =
             sql += " AND (destinatario_email LIKE ? OR asunto LIKE ? OR cuerpo LIKE ?)"
             params.extend([like, like, like])
         sql += " ORDER BY id_notificacion DESC LIMIT 100"
-        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        for r in rows:
+            if r.get("tipo") == "recuperacion_clave" and actor["rol"] != "cliente":
+                r["cuerpo"] = "[Contenido confidencial oculto por seguridad: código de recuperación enviado al usuario]"
+                r["payload_json"] = "{}"
+        return rows
     finally:
         conn.close()
 

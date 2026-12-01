@@ -1688,85 +1688,19 @@ export async function renderNotificaciones(root, { toast } = {}) {
     cobrador: "Cobrador",
   };
 
-  async function load(forceGmail = false) {
-    const [res, emp, gmail] = await Promise.all([
+  async function load() {
+    const [res, emp] = await Promise.all([
       apiRequest(`/notificaciones?tipo=${encodeURIComponent(tipo)}&q=${encodeURIComponent(q)}`),
       apiRequest("/empresa-publica").catch(() => ({})),
-      apiRequest(`/gmail/inbox${forceGmail ? "?force=1" : ""}`).catch(() => ({ ok: false, configured: false, items: [] })),
     ]);
     const remitente = emp.email_contacto || "cobranzas@corporacionjaen.pe";
 
-    const gmailWidgetHtml = (() => {
-      const logoM = `<span style="display:inline-grid; place-items:center; width:30px; height:30px; border-radius:8px; background:#fce7f3; color:#be185d; font-weight:900; font-size:0.95rem;">M</span>`;
-      if (!gmail || !gmail.configured) {
-        return `
-          <div class="card" style="background:linear-gradient(135deg,#fff1f2,#ffffff); border-color:#fecdd3; margin-bottom:1rem;">
-            <div class="flex-gap" style="justify-content:space-between; align-items:center;">
-              <div class="flex-gap" style="align-items:center;">
-                ${logoM}
-                <div>
-                  <div class="card-title" style="font-size:0.98rem;">Widget Gmail en Vivo (Experimental)</div>
-                  <div class="muted">Conecta <code>GMAIL_BRIDGE_URL</code> con tu Google Apps Script para ver aquí tu bandeja real de Gmail y enviar correos sin bloqueo de puertos en Render.</div>
-                </div>
-              </div>
-              <a class="btn btn-outline btn-sm" href="https://mail.google.com" target="_blank" rel="noopener">Abrir Gmail</a>
-            </div>
-          </div>`;
-      }
-      if (!gmail.ok) {
-        return `
-          <div class="card" style="background:#fff1f2; border-color:#fecdd3; margin-bottom:1rem;">
-            <div class="flex-gap" style="justify-content:space-between; align-items:center;">
-              <div class="flex-gap">${logoM} <strong>Widget Gmail:</strong> <span class="muted">${esc(gmail.error || "No se pudo conectar")}</span></div>
-              <button type="button" class="btn btn-outline btn-sm" id="gmail-refresh-btn">Reintentar</button>
-            </div>
-          </div>`;
-      }
-      const unreadTxt = gmail.unread > 99 ? "99+" : String(gmail.unread || 0);
-      return `
-        <div class="card" style="background:#fdf2f8; border-color:#fbcfe8; margin-bottom:1rem;">
-          <div class="flex-gap" style="justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
-            <div class="flex-gap" style="align-items:center;">
-              ${logoM}
-              <div>
-                <div class="card-title" style="font-size:1rem; color:#831843;">Principal (${esc(unreadTxt)})</div>
-                <div class="muted" style="font-size:0.76rem;">Vista previa en tiempo real desde tu Gmail vinculado</div>
-              </div>
-            </div>
-            <div class="flex-gap">
-              <button type="button" class="btn btn-outline btn-sm" id="gmail-refresh-btn" title="Actualizar correos de Gmail">↻ Actualizar</button>
-              <a class="btn btn-primary btn-sm" href="https://mail.google.com" target="_blank" rel="noopener">Abrir Gmail</a>
-            </div>
-          </div>
-          <div style="display:flex; flex-direction:column; gap:0.5rem;">
-            ${
-              gmail.items.length === 0
-                ? `<div class="muted">Tu bandeja Principal de Gmail está vacía.</div>`
-                : gmail.items
-                    .map(
-                      (m) => `
-                  <div style="background:#fff; border:1px solid #f5d0fe; border-radius:12px; padding:0.65rem 0.85rem;">
-                    <div class="flex-gap" style="justify-content:space-between; align-items:baseline;">
-                      <strong style="font-size:0.86rem; color:#1e293b;">${m.unread ? "● " : ""}${esc(m.from)}</strong>
-                      <span class="muted" style="font-size:0.75rem;">${esc(m.date)}</span>
-                    </div>
-                    <div style="font-size:0.84rem; font-weight:${m.unread ? "700" : "500"}; color:#334155; margin-top:0.15rem;">${esc(m.subject)}</div>
-                    <div class="muted" style="font-size:0.78rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(m.snippet)}</div>
-                  </div>`
-                    )
-                    .join("")
-            }
-          </div>
-        </div>`;
-    })();
-
     root.innerHTML = `
-      ${gmailWidgetHtml}
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">Bandeja de Correos Enviados</div>
-            <div class="muted">Simulador local de correos: aquí ves todos los avisos enviados desde <strong>${esc(remitente)}</strong> sin necesidad de internet</div>
+            <div class="card-title">Bandeja de Notificaciones Enviadas</div>
+            <div class="muted">Registro seguro de avisos operativos enviados desde <strong>${esc(remitente)}</strong> (correos personales y códigos de seguridad permanecen ocultos).</div>
           </div>
         </div>
 
@@ -1827,7 +1761,6 @@ export async function renderNotificaciones(root, { toast } = {}) {
       </div>
     `;
 
-    root.querySelector("#gmail-refresh-btn")?.addEventListener("click", () => load(true));
     root.querySelector("#notif-filter-btn").addEventListener("click", () => {
       q = root.querySelector("#notif-q").value;
       tipo = root.querySelector("#notif-tipo").value;
