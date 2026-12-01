@@ -105,6 +105,13 @@ def make_handler(db_path: Path, frontend_dir: Path):
                 raise ServiceError("Sesión inválida o expirada. Vuelva a iniciar sesión.", 401)
             if roles and payload.get("rol") not in roles:
                 raise ServiceError("Acceso no autorizado para su rol actual.", 403)
+            conn = get_connection(db_path)
+            try:
+                u = conn.execute("SELECT id_usuario, rol, activo FROM usuarios WHERE id_usuario = ?", (payload.get("sub"),)).fetchone()
+                if not u or not u["activo"]:
+                    raise ServiceError("Sesión inválida o usuario inactivo. Vuelva a iniciar sesión.", 401)
+            finally:
+                conn.close()
             return payload
 
         def do_OPTIONS(self) -> None:

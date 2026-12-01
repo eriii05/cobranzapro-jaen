@@ -625,12 +625,14 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
         </div>
         <div class="form-group">
           <label>Nombre completo / Razón social</label>
-          <input type="text" name="razon_social_o_nombre" value="${esc(cli?.razon_social_o_nombre || "")}" required />
+          <input type="text" name="razon_social_o_nombre" id="cli-name-input" value="${esc(cli?.razon_social_o_nombre || "")}" required />
+          <div id="name-feedback" style="font-size:0.78rem; margin-top:0.2rem;"></div>
         </div>
         <div class="form-grid">
           <div class="form-group">
             <label>Correo electrónico</label>
-            <input type="email" name="email" value="${esc(cli?.email || "")}" required />
+            <input type="email" name="email" id="cli-email-input" value="${esc(cli?.email || "")}" required />
+            <div id="email-feedback" style="font-size:0.78rem; margin-top:0.2rem;"></div>
           </div>
           <div class="form-group">
             <label>Celular (opcional, máx. 9 dígitos)</label>
@@ -677,6 +679,10 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
     const docFeedback = form.querySelector("#doc-feedback");
     const telInput = form.querySelector("#cli-tel-input");
     const telFeedback = form.querySelector("#tel-feedback");
+    const nameInput = form.querySelector("#cli-name-input");
+    const nameFeedback = form.querySelector("#name-feedback");
+    const emailInput = form.querySelector("#cli-email-input");
+    const emailFeedback = form.querySelector("#email-feedback");
     const submitCliBtn = form.querySelector('button[type="submit"]');
 
     const validateClienteFields = () => {
@@ -703,6 +709,40 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
         docOk = true;
       }
 
+      const nameVal = nameInput.value.trim();
+      let nameOk = false;
+      if (!nameVal) {
+        nameFeedback.style.color = "var(--muted)";
+        nameFeedback.textContent = "Ingrese al menos 3 caracteres.";
+        nameInput.style.borderColor = "";
+      } else if (nameVal.length < 3) {
+        nameFeedback.style.color = "var(--rose)";
+        nameFeedback.textContent = "⚠ Mínimo 3 caracteres.";
+        nameInput.style.borderColor = "var(--rose)";
+      } else {
+        nameFeedback.style.color = "var(--emerald)";
+        nameFeedback.textContent = "✓ Nombre válido.";
+        nameInput.style.borderColor = "var(--emerald)";
+        nameOk = true;
+      }
+
+      const emailVal = emailInput.value.trim();
+      let emailOk = false;
+      if (!emailVal) {
+        emailFeedback.style.color = "var(--muted)";
+        emailFeedback.textContent = "Ingrese un correo válido.";
+        emailInput.style.borderColor = "";
+      } else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailVal)) {
+        emailFeedback.style.color = "var(--rose)";
+        emailFeedback.textContent = "⚠ Formato de correo inválido (ej. nombre@gmail.com).";
+        emailInput.style.borderColor = "var(--rose)";
+      } else {
+        emailFeedback.style.color = "var(--emerald)";
+        emailFeedback.textContent = "✓ Correo válido.";
+        emailInput.style.borderColor = "var(--emerald)";
+        emailOk = true;
+      }
+
       const cleanTel = telInput.value.replace(/\D/g, "").slice(0, 9);
       if (telInput.value !== cleanTel) telInput.value = cleanTel;
       let telOk = true;
@@ -720,12 +760,14 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
         telInput.style.borderColor = "var(--emerald)";
       }
 
-      submitCliBtn.disabled = !(docOk && telOk);
-      return docOk && telOk;
+      submitCliBtn.disabled = !(docOk && nameOk && emailOk && telOk);
+      return docOk && nameOk && emailOk && telOk;
     };
 
     form.tipo_documento.addEventListener("change", validateClienteFields);
     docInput.addEventListener("input", validateClienteFields);
+    nameInput.addEventListener("input", validateClienteFields);
+    emailInput.addEventListener("input", validateClienteFields);
     telInput.addEventListener("input", validateClienteFields);
     validateClienteFields();
     form.addEventListener("submit", async (e) => {
