@@ -1072,7 +1072,9 @@ export async function renderFacturas(root, user, { openModal, closeModal, openCo
   }
 
   async function showNewFacturaModal() {
-    const cliRes = await apiRequest("/clientes");
+    const [cliRes, facAllRes] = await Promise.all([apiRequest("/clientes"), apiRequest("/facturas")]);
+    const maxId = (facAllRes.items || []).reduce((m, f) => Math.max(m, Number(f.id_factura || 0)), 0);
+    const nextNum = `F001-${String(maxId + 101).padStart(5, "0")}`;
     const now = new Date();
     const toLocalISO = (d) => {
       const y = d.getFullYear();
@@ -1099,8 +1101,9 @@ export async function renderFacturas(root, user, { openModal, closeModal, openCo
         </div>
         <div class="form-grid">
           <div class="form-group">
-            <label>N° Factura <span class="muted">(Correlativo automático)</span></label>
-            <input type="text" value="Autogenerado (F001-...)" readonly style="background:var(--surface-alt); color:var(--slate); font-weight:600; cursor:not-allowed;" />
+            <label>N° Factura</label>
+            <input type="text" value="${esc(nextNum)}" readonly style="background:var(--surface-alt); color:var(--slate); font-weight:700; cursor:not-allowed;" />
+            <div style="font-size:0.76rem; color:var(--emerald); margin-top:0.2rem;">✓ Código generado automáticamente.</div>
           </div>
           <div class="form-group">
             <label>Categoría</label>
