@@ -119,6 +119,7 @@ def enviar_notificacion_correo(
     id_pago: int | None = None,
     db_path: Any = None,
     attach_pago_id: int | None = None,
+    attach_factura_id: int | None = None,
     actor_for_pdf: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Envía correo vía SMTP/Apps Script en segundo plano con HTML profesional y PDF adjunto opcional."""
@@ -135,7 +136,7 @@ def enviar_notificacion_correo(
         f"<div style='font-family:Arial,sans-serif;max-width:580px;margin:0 auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;'>"
         f"<div style='background:#1a3c6b;color:#fff;padding:14px 20px;font-weight:bold;font-size:15px;'>{html_lib.escape(empresa_nombre)}</div>"
         f"<div style='padding:18px 20px;color:#1e293b;font-size:14px;line-height:1.6;white-space:pre-line;'>{html_lib.escape(cuerpo)}</div>"
-        f"<div style='background:#f8fafc;padding:10px 20px;color:#64748b;font-size:12px;border-top:1px solid #e2e8f0;'>Mensaje automático de notificación transaccional — {html_lib.escape(empresa_nombre)}</div>"
+        f"<div style='background:#f8fafc;padding:10px 20px;color:#64748b;font-size:12px;border-top:1px solid #e2e8f0;'>{html_lib.escape(empresa_nombre)} · Atención al Cliente: +51 948 307 099 · Jaén, Perú</div>"
         f"</div>"
     )
 
@@ -193,6 +194,12 @@ def enviar_notificacion_correo(
                 try:
                     from .exports import generar_comprobante_pago_pdf
                     att_bytes, att_name = generar_comprobante_pago_pdf(db_path, actor_for_pdf, attach_pago_id)
+                except Exception:
+                    att_bytes, att_name = None, None
+            elif attach_factura_id:
+                try:
+                    from .exports import generar_estado_cuenta_factura_pdf
+                    att_bytes, att_name = generar_estado_cuenta_factura_pdf(db_path, attach_factura_id)
                 except Exception:
                     att_bytes, att_name = None, None
             try:
@@ -1196,12 +1203,13 @@ def enviar_recordatorio_factura(db_path, actor: dict[str, Any], id_factura: int)
             destinatario_email=f["cliente_email"],
             rol_destinatario="cliente",
             tipo="recordatorio_cobro",
-            asunto=f"Recordatorio de pago - Factura {f['numero_factura']} (Vence: {f['fecha_vencimiento']})",
+            asunto=f"Estado de cuenta - Comprobante {f['numero_factura']} ({f['cliente_nombre']})",
             cuerpo=(
-                f"Estimado(a) {f['cliente_nombre']},\n\n"
-                f"Le recordamos que la factura {f['numero_factura']} ({f['concepto']}) presenta un saldo pendiente de "
-                f"S/ {float(f['saldo_pendiente']):.2f} con fecha de vencimiento {f['fecha_vencimiento']}.\n\n"
-                f"Puede realizar su pago ingresando a nuestro portal web.\nAtentamente,\n{cfg.get('nombre_empresa')}"
+                f"Hola {f['cliente_nombre']},\n\n"
+                f"Te compartimos en el archivo PDF adjunto el detalle de tu comprobante {f['numero_factura']} ({f['concepto']}), "
+                f"con fecha de vencimiento {f['fecha_vencimiento']} y saldo pendiente de S/ {float(f['saldo_pendiente']):.2f}.\n\n"
+                f"Si ya realizaste tu pago o tienes alguna consulta, puedes responder a este correo o escribirnos al +51 948 307 099.\n\n"
+                f"Saludos cordiales,\n{cfg.get('nombre_empresa')}"
             ),
             payload={
                 "evento": "recordatorio_cobro",
@@ -1210,6 +1218,7 @@ def enviar_recordatorio_factura(db_path, actor: dict[str, Any], id_factura: int)
                 "fecha_vencimiento": f["fecha_vencimiento"],
             },
             db_path=db_path,
+            attach_factura_id=id_factura,
         )
         now = datetime.now().isoformat(timespec="seconds")
         conn.execute(

@@ -1093,8 +1093,8 @@ export async function renderFacturas(root, user, { openModal, closeModal, openCo
         </div>
         <div class="form-grid">
           <div class="form-group">
-            <label>N° Factura (opcional, autogenerado si queda vacío)</label>
-            <input type="text" name="numero_factura" placeholder="Ej. F001-00200" />
+            <label>N° Factura <span class="muted">(Correlativo automático)</span></label>
+            <input type="text" value="Autogenerado (F001-...)" readonly style="background:var(--surface-alt); color:var(--slate); font-weight:600; cursor:not-allowed;" />
           </div>
           <div class="form-group">
             <label>Categoría</label>
@@ -1283,7 +1283,7 @@ export async function renderFacturas(root, user, { openModal, closeModal, openCo
           method: "POST",
           body: {
             id_cliente: Number(form.id_cliente.value),
-            numero_factura: form.numero_factura.value.trim(),
+            numero_factura: "",
             categoria: form.categoria.value,
             concepto: form.concepto.value.trim(),
             fecha_emision: form.fecha_emision.value,

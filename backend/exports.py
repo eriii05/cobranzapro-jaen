@@ -367,3 +367,107 @@ def generar_reporte_pdf(db_path, actor: dict[str, Any]) -> bytes:
     c.showPage()
     c.save()
     return buf.getvalue()
+
+
+def generar_estado_cuenta_factura_pdf(db_path, id_factura: int) -> tuple[bytes, str]:
+    """Genera el estado de deuda / aviso de cobro en PDF para adjuntar en recordatorios."""
+    conn = get_connection(db_path)
+    try:
+        cfg = get_empresa_config(conn)
+        row = conn.execute(
+            """
+            SELECT f.*, c.razon_social_o_nombre AS cliente_nombre, c.tipo_documento, c.documento,
+                   c.email AS cliente_email, c.direccion AS cliente_direccion
+            FROM facturas f
+            JOIN clientes c ON c.id_cliente = f.id_cliente
+            WHERE f.id_factura = ?
+            """,
+            (id_factura,),
+        ).fetchone()
+        if not row:
+            raise ServiceError("Factura no encontrada.", 404)
+
+        from .services import enrich_factura
+        fac = enrich_factura(row, cfg)
+
+        buf = io.BytesIO()
+        c = canvas.Canvas(buf, pagesize=A4)
+        width, height = A4
+
+        header_h = 38 * mm
+        c.setFillColor(colors.HexColor("#1A3C6B"))
+        c.rect(0, height - header_h, width, header_h, fill=1, stroke=0)
+
+        max_title_w = width - 18 * mm - 72 * mm
+        nombre_emp = cfg.get("nombre_empresa", "Sistema de Cobranzas")
+        title_lines = simpleSplit(nombre_emp, "Helvetica-Bold", 14, max_title_w)[:2]
+
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 14)
+        ty = height - 13 * mm
+        for line in title_lines:
+            c.drawString(18 * mm, ty, line)
+            ty -= 5.8 * mm
+
+        c.setFont("Helvetica", 9)
+        dir_txt = simpleSplit(f"RUC: {cfg.get('ruc_empresa', '-')}  |  {cfg.get('direccion', '')}", "Helvetica", 9, max_title_w)
+        c.drawString(18 * mm, ty - 1 * mm, dir_txt[0] if dir_txt else "")
+        c.drawString(18 * mm, ty - 6 * mm, f"Tel: {cfg.get('telefono', '')}  |  {cfg.get('email_cobranza', '')}")
+
+        badge_color = "#E11D48" if fac["dias_atraso"] > 0 else "#2563EB"
+        c.setFillColor(colors.HexColor(badge_color))
+        c.roundRect(width - 66 * mm, height - 27 * mm, 48 * mm, 16 * mm, 4, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 9.5)
+        c.drawCentredString(width - 42 * mm, height - 17.5 * mm, "ESTADO DE DEUDA")
+        c.setFont("Helvetica", 9)
+        c.drawCentredString(width - 42 * mm, height - 23 * mm, fac["numero_factura"])
+
+        y = height - 50 * mm
+        c.setFillColor(colors.HexColor("#0F172A"))
+        c.setFont("Helvetica-Bold", 12)
+        c.drawString(18 * mm, y, "Detalle de Comprobante Pendiente")
+        y -= 4 * mm
+        c.setStrokeColor(colors.HexColor("#CBD5E1"))
+        c.line(18 * mm, y, width - 18 * mm, y)
+        y -= 8 * mm
+
+        abonado = max(0.0, float(fac["monto_total"]) - float(fac["saldo_pendiente"]))
+        info_rows = [
+            ("Cliente / Razón Social:", fac["cliente_nombre"]),
+            (f"{fac['tipo_documento']}:", fac["documento"]),
+            ("Correo Electrónico:", fac["cliente_email"]),
+            ("Dirección:", fac["cliente_direccion"] or "No registrada"),
+            ("Concepto:", f"{fac['concepto']} ({fac['categoria']})"),
+            ("Fecha de Emisión:", fac["fecha_emision"]),
+            ("Fecha de Vencimiento:", fac["fecha_vencimiento"]),
+            ("Estado Actual:", fac["clasificacion"]),
+            ("Monto Total Original:", f"S/ {float(fac['monto_total']):,.2f}"),
+            ("Abonado a la Fecha:", f"S/ {abonado:,.2f}"),
+            ("SALDO PENDIENTE:", f"S/ {float(fac['saldo_pendiente']):,.2f}"),
+        ]
+        if fac["dias_atraso"] > 0:
+            info_rows.append(("Días de Atraso / Mora Est.:", f"{fac['dias_atraso']} día(s) · S/ {float(fac['mora_estimada']):,.2f}"))
+
+        for label, val in info_rows:
+            c.setFont("Helvetica-Bold", 9.5)
+            c.setFillColor(colors.HexColor("#475569"))
+            c.drawString(18 * mm, y, label)
+            c.setFont("Helvetica-Bold" if "SALDO" in label else "Helvetica", 9.8)
+            c.setFillColor(colors.HexColor("#E11D48") if "SALDO" in label else colors.HexColor("#0F172A"))
+            c.drawString(72 * mm, y, str(val)[:68])
+            y -= 7 * mm
+
+        y -= 6 * mm
+        c.setFillColor(colors.HexColor("#F8FAFC"))
+        c.roundRect(18 * mm, y - 18 * mm, width - 36 * mm, 20 * mm, 4, fill=1, stroke=1)
+        c.setFillColor(colors.HexColor("#334155"))
+        c.setFont("Helvetica", 8.8)
+        c.drawString(22 * mm, y - 7 * mm, "Para regularizar su saldo o enviar su constancia de pago, contáctenos al WhatsApp +51 948 307 099.")
+        c.drawString(22 * mm, y - 13 * mm, f"Documento emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')} — {nombre_emp}.")
+
+        c.showPage()
+        c.save()
+        return buf.getvalue(), f"Estado_Cuenta_{fac['numero_factura']}.pdf"
+    finally:
+        conn.close()
