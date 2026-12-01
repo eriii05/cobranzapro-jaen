@@ -220,7 +220,7 @@ async function resolveAssistantReply(question, user) {
 
   if (/(whatsapp|correo|gmail|mensaje|recordatorio|smtp)/.test(q)) {
     return {
-      text: "Canales de contacto:\n• **WhatsApp:** En **Seguimiento Cobros**, el botón verde **WhatsApp** abre chat directo con el mensaje de deuda prellenado.\n• **Gmail:** Los avisos salen vía **Google Apps Script** y puedes ver tus últimos correos en vivo en **Bandeja de Correos**.",
+      text: "Canales de contacto:\n• **WhatsApp:** En **Seguimiento Cobros**, el botón verde **WhatsApp** abre chat directo con el mensaje de deuda prellenado.\n• **Correo con PDF:** Desde **Seguimiento Cobros** o **Facturas** envías el aviso institucional con el Estado de Cuenta en PDF adjunto.",
       action: esCliente ? { label: "Ir a Mis Correos", page: "notificaciones" } : { label: "Ir a Seguimiento", page: "gestiones" },
     };
   }
@@ -294,24 +294,19 @@ function getTourSteps(rol) {
     {
       page: "pagos",
       title: "5. Pagos, Abonos y Recibos PDF",
-      text: "Cuando un cliente te paga (completo o por partes), lo registras con '+ Registrar Pago / Abono'. El sistema no deja ingresar montos mayores a la deuda, actualiza el saldo al instante y genera un recibo PDF descargable.",
-    },
-    {
-      page: "notificaciones",
-      title: "6. Bandeja de Correos + Widget Gmail",
-      text: "Arriba ves una vista previa en vivo de tu Gmail conectado (puedes refrescarlo con '↻ Actualizar'), y abajo queda el historial completo de todos los correos que el sistema envió automáticamente al registrar pagos o recordatorios.",
+      text: "Cuando un cliente te paga (completo o por partes), lo registras con '+ Registrar Pago / Abono'. El sistema no deja ingresar montos mayores a la deuda, actualiza el saldo al instante, genera un recibo PDF descargable y envía la constancia por correo.",
     },
     {
       page: "reportes",
-      title: "7. Reportes Excel y PDF",
+      title: "6. Reportes Excel y PDF",
       text: "Si tu jefe o docente te pide un informe, aquí descargas toda la cartera de cobranzas en un clic: en Excel (.xlsx) para editar en tabla o en PDF ejecutivo listo para imprimir.",
     },
   ];
   if (rol === "admin" || rol === "jefe_cobranza") {
     steps.push({
       page: "configuracion",
-      title: "8. Usuarios y Ajustes del Sistema",
-      text: "Solo para administradores/jefes: aquí creas cuentas para tu equipo (cobradores, jefes), cambias el nombre o logo de tu empresa, configuras el porcentaje de mora diaria, conectas Gmail y hasta puedes restaurar los datos demo si quieres practicar.",
+      title: "7. Usuarios y Ajustes del Sistema",
+      text: "Solo para administradores/jefes: aquí creas cuentas para tu equipo (cobradores, jefes), cambias el nombre o logo de tu empresa, configuras el porcentaje de mora diaria, conectas el correo institucional y puedes restaurar los datos demo si quieres practicar.",
     });
   }
   return steps;

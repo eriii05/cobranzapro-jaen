@@ -269,7 +269,6 @@ function getMenuItems(rol) {
     { id: "facturas", label: "Facturas y Deudas" },
     { id: "gestiones", label: "Seguimiento Cobros" },
     { id: "pagos", label: "Pagos y Recibos PDF" },
-    { id: "notificaciones", label: "Bandeja de Correos" },
     { id: "reportes", label: "Reportes Excel / PDF" },
   ];
   if (rol === "admin" || rol === "jefe_cobranza") {
