@@ -460,6 +460,26 @@ def reset_password(db_path, email: str, code: str, new_password: str) -> dict[st
 
 # --- Clientes y Usuarios ---
 
+def recalcular_riesgo_cliente(conn: sqlite3.Connection, id_cliente: int) -> str:
+    """Actualiza automáticamente la categoría de riesgo según las facturas pendientes del cliente."""
+    hoy = today_pe()
+    abiertas = conn.execute(
+        "SELECT fecha_vencimiento FROM facturas WHERE id_cliente = ? AND estado IN ('pendiente','pagada_parcial')",
+        (id_cliente,),
+    ).fetchall()
+    nuevo_riesgo = "Normal"
+    for f in abiertas:
+        vence = date.fromisoformat(f["fecha_vencimiento"])
+        dias_atraso = (hoy - vence).days
+        if dias_atraso > 30:
+            nuevo_riesgo = "Critico"
+            break
+        if dias_atraso > 0:
+            nuevo_riesgo = "Observado"
+    conn.execute("UPDATE clientes SET categoria_riesgo = ? WHERE id_cliente = ?", (nuevo_riesgo, id_cliente))
+    return nuevo_riesgo
+
+
 def list_clientes(db_path, q: str = "", riesgo: str = "", orden: str = "recientes") -> list[dict[str, Any]]:
     conn = get_connection(db_path)
     try:
@@ -922,6 +942,7 @@ def anular_factura(db_path, actor: dict[str, Any], id_factura: int) -> dict[str,
         if f["estado"] == "anulada":
             raise ServiceError("La factura ya está anulada.", 409)
         conn.execute("UPDATE facturas SET estado = 'anulada', saldo_pendiente = 0 WHERE id_factura = ?", (id_factura,))
+        recalcular_riesgo_cliente(conn, f["id_cliente"])
         log_audit(conn, actor["sub"], "ANULAR_FACTURA", "facturas", id_factura, f"Anulada {f['numero_factura']}")
         conn.commit()
         cfg = get_empresa_config(conn)
@@ -1033,6 +1054,7 @@ def registrar_pago(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict
             "UPDATE facturas SET saldo_pendiente = ?, estado = ? WHERE id_factura = ?",
             (nuevo_saldo, nuevo_estado, id_factura),
         )
+        recalcular_riesgo_cliente(conn, factura["id_cliente"])
 
         cfg = get_empresa_config(conn)
         payload = {

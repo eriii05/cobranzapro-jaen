@@ -647,11 +647,17 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
           </div>
           <div class="form-group">
             <label>Categoría de riesgo</label>
-            <select name="categoria_riesgo">
-              <option value="Normal" ${cli?.categoria_riesgo === "Normal" ? "selected" : ""}>Normal</option>
-              <option value="Observado" ${cli?.categoria_riesgo === "Observado" ? "selected" : ""}>Observado</option>
-              <option value="Critico" ${cli?.categoria_riesgo === "Critico" ? "selected" : ""}>Crítico</option>
-            </select>
+            ${
+              isEdit
+                ? `<select name="categoria_riesgo">
+                    <option value="Normal" ${cli?.categoria_riesgo === "Normal" ? "selected" : ""}>Normal</option>
+                    <option value="Observado" ${cli?.categoria_riesgo === "Observado" ? "selected" : ""}>Observado</option>
+                    <option value="Critico" ${cli?.categoria_riesgo === "Critico" ? "selected" : ""}>Crítico</option>
+                  </select>`
+                : `<input type="text" value="Normal (Automático)" readonly style="background:var(--surface-alt); color:var(--slate); font-weight:600; cursor:not-allowed;" />
+                   <input type="hidden" name="categoria_riesgo" value="Normal" />
+                   <div class="muted" style="font-size:0.76rem; margin-top:0.2rem;">Se actualiza sola según sus atrasos y pagos.</div>`
+            }
           </div>
         </div>
         ${
