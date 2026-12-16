@@ -80,6 +80,12 @@ class _PgConnectionWrapper:
         cur = self._conn.execute(pg_sql, params or ())
         return _PgCursorWrapper(cur)
 
+    def executemany(self, sql: str, seq_of_params):
+        pg_sql = _translate_sql_pg(sql)
+        with self._conn.cursor() as cur:
+            cur.executemany(pg_sql, seq_of_params)
+            return _PgCursorWrapper(cur)
+
     def executescript(self, script: str):
         pg_script = script.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
         pg_script = re.sub(r"\bREAL\b", "DOUBLE PRECISION", pg_script)
