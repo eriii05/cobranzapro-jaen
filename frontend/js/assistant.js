@@ -491,8 +491,8 @@ export function mountAssistant(containerEl, getUser, navigate) {
     const user = getUser();
     const chips =
       user?.rol === "cliente"
-        ? ["¿Cuánto debo?", "¿Cómo pago?", "🎮 Tour guiado"]
-        : ["Ver info de Rosa", "¿Cuánto falta cobrar?", "¿A quién cobrar hoy?", "🎮 Tour guiado"];
+        ? ["¿Cuánto debo?", "¿Cómo pago?", "¿Dónde veo mis recibos?", "🎮 Tour guiado"]
+        : ["¿A quién cobrar hoy?", "¿Cuánto falta cobrar?", "¿Cómo registro un cliente?", "🎮 Tour guiado"];
     chipsBox.innerHTML = chips
       .map((c) => `<button type="button" class="pill-btn cobrin-chip" style="font-size:0.74rem; padding:0.25rem 0.6rem;">${esc(c)}</button>`)
       .join("");
