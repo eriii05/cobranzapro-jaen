@@ -694,14 +694,16 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
           </div>
         </div>
         ${
-          !isEdit
+          !isEdit || !cli?.id_usuario
             ? `<div class="form-group">
                 <label style="display:flex; align-items:center; gap:0.5rem;">
                   <input type="checkbox" name="crear_acceso" style="width:auto;" />
                   Crear acceso al Portal del Cliente (clave inicial: 123456)
                 </label>
               </div>`
-            : ""
+            : `<div class="form-group">
+                <span class="badge badge-success">✓ Este cliente ya tiene acceso al Portal del Cliente</span>
+              </div>`
         }
         <div class="flex-gap" style="justify-content:flex-end; margin-top:1rem;">
           <button type="button" class="btn btn-outline" id="cancel-modal">Cancelar</button>

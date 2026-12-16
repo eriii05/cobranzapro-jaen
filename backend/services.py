@@ -606,6 +606,17 @@ def update_cliente(db_path, actor: dict[str, Any], id_cliente: int, data: dict[s
             """,
             (tipo_doc, documento, nombre, email, telefono, direccion, riesgo, activo, id_cliente),
         )
+        if data.get("crear_acceso") and not actual["id_usuario"]:
+            existing_u = conn.execute("SELECT id_usuario FROM usuarios WHERE LOWER(email) = ?", (email.lower(),)).fetchone()
+            if existing_u:
+                id_usuario = existing_u["id_usuario"]
+            else:
+                cur_u = conn.execute(
+                    "INSERT INTO usuarios (nombre_completo, email, password_hash, rol, activo, creado_en) VALUES (?, ?, ?, 'cliente', 1, ?)",
+                    (nombre, email, hash_password("123456"), now_iso()),
+                )
+                id_usuario = cur_u.lastrowid
+            conn.execute("UPDATE clientes SET id_usuario = ? WHERE id_cliente = ?", (id_usuario, id_cliente))
         log_audit(conn, actor["sub"], "ACTUALIZAR_CLIENTE", "clientes", id_cliente, f"Actualizado {nombre}")
         conn.commit()
         return dict(conn.execute("SELECT * FROM clientes WHERE id_cliente = ?", (id_cliente,)).fetchone())
