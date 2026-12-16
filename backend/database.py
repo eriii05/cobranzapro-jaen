@@ -280,7 +280,20 @@ def init_db(db_path: Path | None = None) -> None:
     try:
         conn.executescript(SCHEMA_SQL)
         # Migración ligera para BD existentes sin columnas de personalización
-        if not _is_postgres():
+        if _is_postgres():
+            for ddl in (
+                "ALTER TABLE configuracion_empresa ADD COLUMN IF NOT EXISTS nombre_sistema TEXT NOT NULL DEFAULT 'Sistema de Cobranzas'",
+                "ALTER TABLE configuracion_empresa ADD COLUMN IF NOT EXISTS titulo_hero TEXT NOT NULL DEFAULT 'Gestión de Cobranzas y Pagos'",
+                "ALTER TABLE configuracion_empresa ADD COLUMN IF NOT EXISTS descripcion_hero TEXT NOT NULL DEFAULT 'Control de clientes, facturas por cobrar, seguimiento y pagos en línea.'",
+                "ALTER TABLE configuracion_empresa ADD COLUMN IF NOT EXISTS whatsapp_numero TEXT NOT NULL DEFAULT '51948307099'",
+                "ALTER TABLE configuracion_empresa ADD COLUMN IF NOT EXISTS whatsapp_api_url TEXT DEFAULT ''",
+                "ALTER TABLE configuracion_empresa ADD COLUMN IF NOT EXISTS whatsapp_api_token TEXT DEFAULT ''",
+                "ALTER TABLE configuracion_empresa ADD COLUMN IF NOT EXISTS logo_url TEXT DEFAULT ''",
+                "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS valores_anteriores TEXT DEFAULT ''",
+                "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS valores_nuevos TEXT DEFAULT ''",
+            ):
+                conn.execute(ddl)
+        else:
             cols_cfg = {r["name"] for r in conn.execute("PRAGMA table_info(configuracion_empresa)").fetchall()}
             if "nombre_sistema" not in cols_cfg:
                 conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN nombre_sistema TEXT NOT NULL DEFAULT 'Sistema de Cobranzas'")
