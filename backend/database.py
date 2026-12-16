@@ -1,6 +1,8 @@
-"""Capa de datos SQLite: esquema relacional, índices y datos semilla."""
+"""Capa de datos SQLite / PostgreSQL (Supabase): esquema relacional, índices y datos semilla."""
 
 import json
+import os
+import re
 import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -10,8 +12,110 @@ import bcrypt
 from .config import APP_VERSION, DEFAULT_DB_PATH
 
 
-def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
-    """Abre una conexión SQLite configurada con claves foráneas y row_factory."""
+def _is_postgres() -> bool:
+    return bool(os.environ.get("DATABASE_URL", "").strip())
+
+
+def _translate_sql_pg(sql: str) -> str:
+    """Convierte placeholders '?' de SQLite a '%s' de PostgreSQL fuera de comillas."""
+    out = []
+    in_single = False
+    i = 0
+    while i < len(sql):
+        ch = sql[i]
+        if ch == "'":
+            if in_single and i + 1 < len(sql) and sql[i + 1] == "'":
+                out.append("''")
+                i += 2
+                continue
+            in_single = not in_single
+            out.append(ch)
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    res = "".join(out)
+    res = re.sub(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", res, flags=re.IGNORECASE)
+    if re.search(r"\bINSERT\s+INTO\b", res, flags=re.IGNORECASE) and "ON CONFLICT" not in res.upper():
+        if "OR IGNORE" in sql.upper():
+            res = res.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+    return res
+
+
+class _PgCursorWrapper:
+    def __init__(self, cur, lastrowid=None):
+        self._cur = cur
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+
+class _PgConnectionWrapper:
+    """Envuelve una conexión psycopg para comportarse igual que sqlite3.Connection."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql: str, params=()):
+        pg_sql = _translate_sql_pg(sql)
+        is_insert = bool(re.match(r"^\s*INSERT\b", pg_sql, flags=re.IGNORECASE))
+        has_returning = "RETURNING" in pg_sql.upper()
+        lastrowid = None
+        if is_insert and not has_returning and "ON CONFLICT" not in pg_sql.upper():
+            pg_sql = pg_sql.rstrip().rstrip(";") + " RETURNING *"
+            cur = self._conn.execute(pg_sql, params or ())
+            row = cur.fetchone()
+            if row:
+                lastrowid = next(iter(row.values()))
+            return _PgCursorWrapper(cur, lastrowid=lastrowid)
+        cur = self._conn.execute(pg_sql, params or ())
+        return _PgCursorWrapper(cur)
+
+    def executescript(self, script: str):
+        pg_script = script.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+        pg_script = re.sub(r"\bREAL\b", "DOUBLE PRECISION", pg_script)
+        for stmt in pg_script.split(";"):
+            s = stmt.strip()
+            if s:
+                self._conn.execute(s)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self._conn.commit()
+        else:
+            self._conn.rollback()
+
+
+def get_connection(db_path: Path | None = None):
+    """Abre una conexión PostgreSQL (si existe DATABASE_URL) o SQLite local."""
+    db_url = os.environ.get("DATABASE_URL", "").strip()
+    if db_url:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        conn = psycopg.connect(db_url, row_factory=dict_row)
+        return _PgConnectionWrapper(conn)
     path = Path(db_path) if db_path else DEFAULT_DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), check_same_thread=False)
@@ -170,19 +274,20 @@ def init_db(db_path: Path | None = None) -> None:
     try:
         conn.executescript(SCHEMA_SQL)
         # Migración ligera para BD existentes sin columnas de personalización
-        cols_cfg = {r["name"] for r in conn.execute("PRAGMA table_info(configuracion_empresa)").fetchall()}
-        if "nombre_sistema" not in cols_cfg:
-            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN nombre_sistema TEXT NOT NULL DEFAULT 'Sistema de Cobranzas'")
-        if "titulo_hero" not in cols_cfg:
-            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN titulo_hero TEXT NOT NULL DEFAULT 'Gestión de Cobranzas y Pagos'")
-        if "descripcion_hero" not in cols_cfg:
-            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN descripcion_hero TEXT NOT NULL DEFAULT 'Control de clientes, facturas por cobrar, seguimiento y pagos en línea.'")
-        if "whatsapp_numero" not in cols_cfg:
-            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_numero TEXT NOT NULL DEFAULT '51948307099'")
-        if "whatsapp_api_url" not in cols_cfg:
-            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_api_url TEXT DEFAULT ''")
-        if "whatsapp_api_token" not in cols_cfg:
-            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_api_token TEXT DEFAULT ''")
+        if not _is_postgres():
+            cols_cfg = {r["name"] for r in conn.execute("PRAGMA table_info(configuracion_empresa)").fetchall()}
+            if "nombre_sistema" not in cols_cfg:
+                conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN nombre_sistema TEXT NOT NULL DEFAULT 'Sistema de Cobranzas'")
+            if "titulo_hero" not in cols_cfg:
+                conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN titulo_hero TEXT NOT NULL DEFAULT 'Gestión de Cobranzas y Pagos'")
+            if "descripcion_hero" not in cols_cfg:
+                conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN descripcion_hero TEXT NOT NULL DEFAULT 'Control de clientes, facturas por cobrar, seguimiento y pagos en línea.'")
+            if "whatsapp_numero" not in cols_cfg:
+                conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_numero TEXT NOT NULL DEFAULT '51948307099'")
+            if "whatsapp_api_url" not in cols_cfg:
+                conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_api_url TEXT DEFAULT ''")
+            if "whatsapp_api_token" not in cols_cfg:
+                conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_api_token TEXT DEFAULT ''")
         if "logo_url" not in cols_cfg:
             conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN logo_url TEXT DEFAULT ''")
 
