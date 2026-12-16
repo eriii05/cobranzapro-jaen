@@ -613,7 +613,7 @@ def update_cliente(db_path, actor: dict[str, Any], id_cliente: int, data: dict[s
             else:
                 cur_u = conn.execute(
                     "INSERT INTO usuarios (nombre_completo, email, password_hash, rol, activo, creado_en) VALUES (?, ?, ?, 'cliente', 1, ?)",
-                    (nombre, email, hash_password("123456"), now_iso()),
+                    (nombre, email, hash_password("123456"), datetime.now().isoformat(timespec="seconds")),
                 )
                 id_usuario = cur_u.lastrowid
             conn.execute("UPDATE clientes SET id_usuario = ? WHERE id_cliente = ?", (id_usuario, id_cliente))
