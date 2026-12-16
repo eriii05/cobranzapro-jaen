@@ -37,7 +37,13 @@ export function renderAuthView(container, empresaInfo, onAuthenticated, toast) {
         <div class="auth-hero">
           <div>
             <div class="auth-brand">
-              <div class="brand-badge">${esc(iniciales)}</div>
+              <div class="brand-badge" style="overflow:hidden;">
+                ${
+                  empresaInfo.logo_url
+                    ? `<img src="${esc(empresaInfo.logo_url)}" alt="Logo" style="width:100%; height:100%; object-fit:cover;" />`
+                    : esc(iniciales)
+                }
+              </div>
               <span>${esc(marca)}</span>
             </div>
             <h1>${esc(tituloHero)}</h1>

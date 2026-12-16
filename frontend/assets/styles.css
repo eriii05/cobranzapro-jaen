@@ -21,6 +21,76 @@
   --shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 4px 14px rgba(15, 23, 42, 0.04);
 }
 
+[data-theme="dark"] {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-alt: #1e293b;
+  --sidebar: #060a14;
+  --sidebar-hover: #1e293b;
+  --primary: #3b82f6;
+  --primary-dark: #2563eb;
+  --primary-soft: rgba(59, 130, 246, 0.18);
+  --emerald: #10b981;
+  --emerald-soft: rgba(16, 185, 129, 0.16);
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.16);
+  --rose: #fb7185;
+  --rose-soft: rgba(244, 63, 94, 0.16);
+  --slate: #cbd5e1;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --border: #1f2937;
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+
+[data-theme="dark"] input,
+[data-theme="dark"] select,
+[data-theme="dark"] textarea {
+  background: #0f172a;
+  color: var(--text);
+  border-color: #334155;
+}
+
+[data-theme="dark"] .btn-outline {
+  background: #1e293b;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .btn-outline:hover {
+  background: #334155;
+}
+
+[data-theme="dark"] tr:hover td {
+  background: rgba(30, 41, 59, 0.65);
+}
+
+[data-theme="dark"] .modal,
+[data-theme="dark"] .cobrin-drawer,
+[data-theme="dark"] .cobrin-tour-box {
+  background: var(--surface);
+  color: var(--text);
+  border-color: #334155;
+}
+
+[data-theme="dark"] .cobrin-header,
+[data-theme="dark"] .cobrin-chips,
+[data-theme="dark"] .cobrin-input-row,
+[data-theme="dark"] .cobrin-dock {
+  background: var(--surface-alt);
+  border-color: #334155;
+}
+
+[data-theme="dark"] .cobrin-messages {
+  background: #0f172a;
+}
+
+[data-theme="dark"] .cobrin-msg.bot .cobrin-bubble {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;

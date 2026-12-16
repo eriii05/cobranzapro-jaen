@@ -63,3 +63,15 @@ def decode_token(token: str) -> dict[str, Any] | None:
         return payload
     except Exception:
         return None
+
+
+def sign_factura_pdf_token(fid: int) -> str:
+    """Firma HMAC corta para enlace público de descarga de estado de cuenta PDF."""
+    return hmac.new(get_secret_key(), f"factura-pdf:{int(fid)}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+
+
+def verify_factura_pdf_token(fid: int, sig: str) -> bool:
+    """Verifica la firma HMAC del enlace público de PDF de factura."""
+    if not sig:
+        return False
+    return hmac.compare_digest(sign_factura_pdf_token(fid), str(sig))

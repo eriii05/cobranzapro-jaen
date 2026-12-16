@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .auth import ROLES_GESTION, ROLES_STAFF, decode_token
+from .auth import ROLES_GESTION, ROLES_STAFF, decode_token, sign_factura_pdf_token, verify_factura_pdf_token
 from .config import APP_NAME, APP_VERSION, DEFAULT_DB_PATH, DEFAULT_PORT, FRONTEND_DIR
 from .database import get_connection, init_db
-from .exports import generar_comprobante_pago_pdf, generar_reporte_excel, generar_reporte_pdf
+from .exports import generar_comprobante_pago_pdf, generar_estado_cuenta_factura_pdf, generar_reporte_excel, generar_reporte_pdf
 from .openapi_spec import build_openapi_spec
 from .services import (
     ServiceError,
@@ -22,6 +22,7 @@ from .services import (
     create_gestion,
     create_usuario,
     delete_cliente,
+    enviar_mensaje_cliente,
     enviar_recordatorio_factura,
     formatear_base_datos,
     get_cliente_detalle,
@@ -29,6 +30,7 @@ from .services import (
     get_empresa_config,
     get_factura_detalle,
     get_gmail_inbox,
+    get_mi_perfil,
     list_audit_logs,
     list_clientes,
     list_facturas,
@@ -43,7 +45,9 @@ from .services import (
     toggle_usuario,
     update_cliente,
     update_empresa_config,
+    update_mi_perfil,
     update_usuario,
+    validar_pago_admin,
 )
 
 
@@ -170,6 +174,8 @@ def make_handler(db_path: Path, frontend_dir: Path):
                         "descripcion_hero": cfg.get("descripcion_hero", ""),
                         "nombre_empresa": cfg.get("nombre_empresa"),
                         "ruc_empresa": cfg.get("ruc_empresa"),
+                        "whatsapp_numero": cfg.get("whatsapp_numero", "51948307099"),
+                        "logo_url": cfg.get("logo_url", ""),
                         "version_sistema": cfg.get("version_sistema", APP_VERSION),
                     })
                     return
@@ -258,6 +264,9 @@ def make_handler(db_path: Path, frontend_dir: Path):
                 if method == "GET" and path == "/api/v1/facturas":
                     actor = self._require_auth()
                     items = list_facturas(db_path, actor, query.get("estado", ""), query.get("clasificacion", ""), query.get("q", ""))
+                    for it in items:
+                        fid = int(it["id_factura"])
+                        it["pdf_public_url"] = f"/api/v1/public/factura-pdf/{fid}?sig={sign_factura_pdf_token(fid)}"
                     self._send_json({"items": items}, 200)
                     return
                 if method == "POST" and path == "/api/v1/facturas":
@@ -279,6 +288,24 @@ def make_handler(db_path: Path, frontend_dir: Path):
                     actor = self._require_auth(ROLES_STAFF)
                     self._send_json(enviar_recordatorio_factura(db_path, actor, int(m.group(1))), 201)
                     return
+                m = re.fullmatch(r"/api/v1/facturas/(\d+)/estado-cuenta\.pdf", path)
+                if m and method == "GET":
+                    actor = self._require_auth()
+                    fid = int(m.group(1))
+                    get_factura_detalle(db_path, actor, fid)
+                    pdf_bytes, fname = generar_estado_cuenta_factura_pdf(db_path, fid)
+                    self._send_bytes(pdf_bytes, "application/pdf", fname, 200)
+                    return
+                m = re.fullmatch(r"/api/v1/public/factura-pdf/(\d+)", path)
+                if m and method == "GET":
+                    fid = int(m.group(1))
+                    sig = query.get("sig", "")
+                    if not verify_factura_pdf_token(fid, sig):
+                        self._send_json({"error": "Enlace de PDF inválido o expirado."}, 403)
+                        return
+                    pdf_bytes, fname = generar_estado_cuenta_factura_pdf(db_path, fid)
+                    self._send_bytes(pdf_bytes, "application/pdf", fname, 200)
+                    return
 
                 # Pagos y Comprobante PDF
                 if method == "GET" and path == "/api/v1/pagos":
@@ -288,6 +315,12 @@ def make_handler(db_path: Path, frontend_dir: Path):
                 if method == "POST" and path == "/api/v1/pagos":
                     actor = self._require_auth()
                     self._send_json(registrar_pago(db_path, actor, self._read_json()), 201)
+                    return
+                m = re.fullmatch(r"/api/v1/pagos/(\d+)/validar", path)
+                if m and method == "PATCH":
+                    actor = self._require_auth(ROLES_GESTION)
+                    data = self._read_json()
+                    self._send_json(validar_pago_admin(db_path, actor, int(m.group(1)), data.get("accion", "")), 200)
                     return
                 m = re.fullmatch(r"/api/v1/pagos/(\d+)/comprobante\.pdf", path)
                 if m and method == "GET":
@@ -318,6 +351,20 @@ def make_handler(db_path: Path, frontend_dir: Path):
                     self._send_bytes(pdf, "application/pdf", "reporte_ejecutivo_cobranzas.pdf", 200)
                     return
 
+                # Perfil propio y Mensajería
+                if method == "GET" and path == "/api/v1/auth/perfil":
+                    actor = self._require_auth()
+                    self._send_json(get_mi_perfil(db_path, actor), 200)
+                    return
+                if method == "PUT" and path == "/api/v1/auth/perfil":
+                    actor = self._require_auth()
+                    self._send_json(update_mi_perfil(db_path, actor, self._read_json()), 200)
+                    return
+                if method == "POST" and path == "/api/v1/mensajes/enviar":
+                    actor = self._require_auth(ROLES_STAFF)
+                    self._send_json(enviar_mensaje_cliente(db_path, actor, self._read_json()), 201)
+                    return
+
                 # Notificaciones y Auditoría
                 if method == "GET" and path == "/api/v1/notificaciones":
                     actor = self._require_auth()
@@ -341,6 +388,7 @@ def make_handler(db_path: Path, frontend_dir: Path):
                     finally:
                         conn.close()
                     cfg.pop("smtp_password", None)
+                    cfg.pop("whatsapp_api_token", None)
                     self._send_json({"config": cfg}, 200)
                     return
                 if method == "PUT" and path == "/api/v1/configuracion":

@@ -38,7 +38,12 @@ function buildDonutSvg(counts, colorsMap, centerLabel, centerSub) {
 
 // --- 1. Dashboard ---
 export async function renderDashboard(root, user, { openModal, closeModal, openPayModal, navigate, toast }) {
-  const data = await apiRequest("/dashboard");
+  const [data, empPub] = await Promise.all([
+    apiRequest("/dashboard"),
+    apiRequest("/empresa-publica").catch(() => ({ whatsapp_numero: "51948307099" })),
+  ]);
+  const waSoporte = String(empPub.whatsapp_numero || "51948307099").replace(/\D/g, "") || "51948307099";
+  const waDisplay = waSoporte.startsWith("51") && waSoporte.length === 11 ? `+51 ${waSoporte.slice(2, 5)} ${waSoporte.slice(5, 8)} ${waSoporte.slice(8)}` : `+${waSoporte}`;
   const k = data.kpis;
   const esCliente = user.rol === "cliente";
 
@@ -57,9 +62,9 @@ export async function renderDashboard(root, user, { openModal, closeModal, openP
         ? `<div class="card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.8rem; background:linear-gradient(135deg,#ecfdf5,#ffffff); border-color:#a7f3d0;">
             <div>
               <div class="card-title" style="color:#065f46;">¿Tienes dudas sobre tus facturas o pagos?</div>
-              <div class="muted">Escríbenos directamente por WhatsApp al <strong>+51 948 307 099</strong> y te atenderemos al instante.</div>
+              <div class="muted">Escríbenos directamente por WhatsApp al <strong>${esc(waDisplay)}</strong> y te atenderemos al instante.</div>
             </div>
-            <a class="btn btn-emerald" href="https://wa.me/51948307099?text=${encodeURIComponent(`Hola, soy ${user.nombre_completo} y tengo una consulta sobre mis facturas en el Portal de Cobranzas.`)}" target="_blank" rel="noopener">Contactar por WhatsApp</a>
+            <a class="btn btn-emerald" href="https://wa.me/${esc(waSoporte)}?text=${encodeURIComponent(`Hola, soy ${user.nombre_completo} y tengo una consulta sobre mis facturas en el Portal de Cobranzas.`)}" target="_blank" rel="noopener">Contactar por WhatsApp</a>
           </div>`
         : ""
     }
@@ -313,6 +318,29 @@ async function showFacturaDetalleModal(idFactura, { openModal, closeModal, openP
 
 const ALFABETO = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 
+let _liveSearchTimer = null;
+function bindLiveSearch(root, selector, currentQuery, onSearch) {
+  const el = root.querySelector(selector);
+  if (!el) return;
+  el.addEventListener("input", () => {
+    const val = el.value;
+    const pos = el.selectionStart ?? val.length;
+    clearTimeout(_liveSearchTimer);
+    _liveSearchTimer = setTimeout(async () => {
+      await onSearch(val);
+      const nextEl = root.querySelector(selector);
+      if (nextEl) {
+        nextEl.focus();
+        try {
+          nextEl.setSelectionRange(pos, pos);
+        } catch {
+          // ignore
+        }
+      }
+    }, 320);
+  });
+}
+
 function firstLetter(nombre) {
   const ch = String(nombre || "")
     .trim()
@@ -499,6 +527,11 @@ export async function renderClientes(root, user, { openModal, closeModal, openPa
         activeLetter = "";
         load();
       }
+    });
+    bindLiveSearch(root, "#cli-search", q, (val) => {
+      q = val;
+      activeLetter = "";
+      return load();
     });
 
     root.querySelectorAll(".alpha-letter.has-items").forEach((btn) => {
@@ -1013,6 +1046,11 @@ export async function renderFacturas(root, user, { openModal, closeModal, openCo
         load();
       }
     });
+    bindLiveSearch(root, "#fac-q", q, (val) => {
+      q = val;
+      activeLetter = "";
+      return load();
+    });
     root.querySelectorAll(".alpha-letter.has-items").forEach((btn) => {
       btn.addEventListener("click", () => {
         const L = btn.dataset.alpha;
@@ -1384,10 +1422,12 @@ export async function renderPagos(root, user, { openPayModal, toast }) {
                   pagos.length === 0
                     ? `<tr><td colspan="8" class="empty-state">No hay pagos que coincidan con el filtro.</td></tr>`
                     : pagos
-                        .map(
-                          (p) => `
+                        .map((p) => {
+                          const puedeValidar = ["admin", "jefe_cobranza"].includes(user.rol) && p.estado === "pendiente";
+                          const badgeCls = p.estado === "confirmado" ? "badge-green" : p.estado === "pendiente" ? "badge-amber" : "badge-red";
+                          return `
                     <tr data-letter="${esc(firstLetter(p.cliente_nombre))}">
-                      <td><strong>${esc(p.codigo_operacion)}</strong><br><span class="badge badge-green">${esc(p.estado)}</span></td>
+                      <td><strong>${esc(p.codigo_operacion)}</strong><br><span class="badge ${badgeCls}">${esc(p.estado)}</span></td>
                       <td><strong>${esc(p.numero_factura)}</strong><br><span class="muted">Saldo rest.: ${money(p.factura_saldo)}</span></td>
                       <td>${esc(p.cliente_nombre)}<br><span class="muted">${esc(p.cliente_documento)}</span></td>
                       <td>${esc(p.fecha_pago)}</td>
@@ -1395,10 +1435,17 @@ export async function renderPagos(root, user, { openPayModal, toast }) {
                       <td>${esc(p.referencia_externa || "-")}</td>
                       <td class="text-right"><strong style="color:var(--emerald);">${money(p.monto_pagado)}</strong></td>
                       <td class="text-right">
-                        <button class="btn btn-outline btn-sm dl-pdf-btn" data-id="${p.id_pago}" data-code="${esc(p.codigo_operacion)}">${ICONS.download} PDF</button>
+                        <div class="actions-row">
+                          ${
+                            puedeValidar
+                              ? `<button class="btn btn-emerald btn-sm val-pay-btn" data-id="${p.id_pago}" data-acc="confirmar">Confirmar</button>
+                                 <button class="btn btn-danger btn-sm val-pay-btn" data-id="${p.id_pago}" data-acc="rechazar">Rechazar</button>`
+                              : `<button class="btn btn-outline btn-sm dl-pdf-btn" data-id="${p.id_pago}" data-code="${esc(p.codigo_operacion)}" ${p.estado === "confirmado" ? "" : "disabled"}>${ICONS.download} PDF</button>`
+                          }
+                        </div>
                       </td>
-                    </tr>`
-                        )
+                    </tr>`;
+                        })
                         .join("")
                 }
               </tbody>
@@ -1446,6 +1493,28 @@ export async function renderPagos(root, user, { openPayModal, toast }) {
         q = e.target.value;
         load();
       }
+    });
+    bindLiveSearch(root, "#pag-q", q, (val) => {
+      q = val;
+      activeLetter = "";
+      return load();
+    });
+
+    root.querySelectorAll(".val-pay-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          const res = await apiRequest(`/pagos/${b.dataset.id}/validar`, {
+            method: "PATCH",
+            body: { accion: b.dataset.acc },
+          });
+          toast(res.mensaje, "ok");
+          load();
+        } catch (err) {
+          toast(err.message, "err");
+          b.disabled = false;
+        }
+      });
     });
 
     root.querySelector("#quick-pay-btn")?.addEventListener("click", () => {
@@ -1496,7 +1565,10 @@ export async function renderGestiones(root, user, { openModal, closeModal, toast
             <div class="card-title">Clientes a Quienes Cobrar Hoy</div>
             <div class="muted">Lista automática de deudas vencidas, por vencer o con compromiso de pago para hoy</div>
           </div>
-          <button class="btn btn-primary" id="new-ges-btn">+ Anotar Llamada / Visita</button>
+          <div class="flex-gap">
+            <button class="btn btn-emerald" id="new-msg-btn">+ Enviar Mensaje (Correo / WhatsApp)</button>
+            <button class="btn btn-primary" id="new-ges-btn">+ Anotar Llamada / Visita</button>
+          </div>
         </div>
 
         <div class="table-wrap">
@@ -1539,10 +1611,11 @@ export async function renderGestiones(root, user, { openModal, closeModal, toast
                           const telDig = String(f.cliente_telefono || "").replace(/\D/g, "");
                           if (telDig.length >= 9) {
                             const num = telDig.startsWith("51") ? telDig : `51${telDig}`;
+                            const pdfLink = f.pdf_public_url ? `\n\nVer detalle y estado de cuenta en PDF: ${window.location.origin}${f.pdf_public_url}` : "";
                             const msg = encodeURIComponent(
-                              `Hola ${f.cliente_nombre}, le recordamos su factura ${f.numero_factura} por ${money(f.saldo_pendiente)} (vencimiento ${f.fecha_vencimiento}). Por favor regularizar su pago.`
+                              `Hola ${f.cliente_nombre}, le recordamos su factura ${f.numero_factura} por ${money(f.saldo_pendiente)} (vencimiento ${f.fecha_vencimiento}). Por favor regularizar su pago.${pdfLink}`
                             );
-                            return `<a class="btn btn-emerald btn-sm" href="https://wa.me/${num}?text=${msg}" target="_blank" rel="noopener" title="Abrir WhatsApp con mensaje prellenado">WhatsApp</a>`;
+                            return `<a class="btn btn-emerald btn-sm" href="https://wa.me/${num}?text=${msg}" target="_blank" rel="noopener" title="Abrir WhatsApp con mensaje y enlace al PDF">WhatsApp</a>`;
                           }
                           return `<button class="btn btn-outline btn-sm" disabled title="Cliente sin celular de 9 dígitos">WhatsApp</button>`;
                         })()}
@@ -1703,6 +1776,83 @@ export async function renderGestiones(root, user, { openModal, closeModal, toast
     }
 
     root.querySelector("#new-ges-btn").addEventListener("click", () => openGestionModal(null));
+    root.querySelector("#new-msg-btn").addEventListener("click", async () => {
+      const cliRes = await apiRequest("/clientes");
+      openModal(
+        "Enviar Mensaje Personalizado (Correo / WhatsApp)",
+        `
+        <form id="custom-msg-form">
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Cliente destinatario</label>
+              <select name="id_cliente" id="msg-cli-sel" required>
+                <option value="">-- Seleccione cliente --</option>
+                ${cliRes.items.map((c) => `<option value="${c.id_cliente}">${esc(c.razon_social_o_nombre)} (${esc(c.documento)})</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Canal de envío</label>
+              <select name="canal" id="msg-canal-sel">
+                <option value="whatsapp">WhatsApp (desde número de empresa)</option>
+                <option value="correo">Correo electrónico (con PDF opcional)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Factura asociada (opcional — adjunta Estado de Cuenta PDF en correo)</label>
+            <select name="id_factura" id="msg-fac-sel">
+              <option value="">-- Sin factura específica --</option>
+              ${pendientes.map((f) => `<option value="${f.id_factura}">${esc(f.numero_factura)} — ${esc(f.cliente_nombre)} (Saldo ${money(f.saldo_pendiente)})</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group" id="msg-asunto-wrap" style="display:none;">
+            <label>Asunto del correo</label>
+            <input type="text" name="asunto" value="Comunicación de Cobranzas" />
+          </div>
+          <div class="form-group">
+            <label>Contenido del mensaje</label>
+            <textarea name="mensaje" rows="4" placeholder="Escribe el mensaje para el cliente..." required></textarea>
+          </div>
+          <div class="flex-gap" style="justify-content:flex-end;">
+            <button type="button" class="btn btn-outline" id="cancel-cmsg">Cancelar</button>
+            <button type="submit" class="btn btn-emerald" id="send-cmsg-btn">Enviar Mensaje</button>
+          </div>
+        </form>
+      `
+      );
+      document.querySelector("#cancel-cmsg").addEventListener("click", closeModal);
+      const mForm = document.querySelector("#custom-msg-form");
+      const canalSel = mForm.querySelector("#msg-canal-sel");
+      const asuntoWrap = mForm.querySelector("#msg-asunto-wrap");
+      canalSel.addEventListener("change", () => {
+        asuntoWrap.style.display = canalSel.value === "correo" ? "block" : "none";
+      });
+      mForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const res = await apiRequest("/mensajes/enviar", {
+            method: "POST",
+            body: {
+              id_cliente: Number(mForm.id_cliente.value),
+              canal: mForm.canal.value,
+              id_factura: mForm.id_factura.value ? Number(mForm.id_factura.value) : null,
+              asunto: mForm.asunto.value.trim(),
+              mensaje: mForm.mensaje.value.trim(),
+            },
+          });
+          closeModal();
+          if (res.canal === "whatsapp" && res.wa_link) {
+            toast("Mensaje registrado. Abriendo WhatsApp...", "ok");
+            window.open(res.wa_link, "_blank", "noopener");
+          } else {
+            toast("Correo enviado y registrado correctamente.", "ok");
+          }
+          load();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
+    });
     root.querySelectorAll(".ges-quick-btn").forEach((b) => {
       b.addEventListener("click", () => openGestionModal(Number(b.dataset.id)));
     });
@@ -1776,13 +1926,16 @@ export async function renderNotificaciones(root, { toast } = {}) {
             <div class="card" style="box-shadow:none; background:var(--surface-alt); margin-bottom:0.85rem; border:1px solid var(--border);">
               <div class="flex-gap" style="justify-content:space-between; margin-bottom:0.5rem;">
                 <div class="flex-gap">
+                  <span class="badge ${n.canal === "WhatsApp" ? "badge-green" : "badge-blue"}">${esc(n.canal === "WhatsApp" ? "WhatsApp" : "Correo")}</span>
                   <span class="badge ${n.http_status === 200 ? "badge-green" : "badge-red"}">${
                     n.estado_envio === "enviado"
-                      ? "Enviado (Gmail / SMTP)"
+                      ? "Enviado"
                       : n.estado_envio === "enviando"
-                      ? "Enviando (Gmail / SMTP)..."
+                      ? "Enviando..."
+                      : n.estado_envio === "enlace_generado"
+                      ? "Enviado (WhatsApp)"
                       : n.http_status === 200
-                      ? "Enviado (Simulado)"
+                      ? "Registrado"
                       : "Error SMTP (Respaldo)"
                   }</span>
                   <span class="badge badge-blue">${esc(tipoLabel[n.tipo] || n.tipo)}</span>
@@ -1791,13 +1944,21 @@ export async function renderNotificaciones(root, { toast } = {}) {
                 <span class="muted nowrap">${esc(fechaFmt)}</span>
               </div>
               <div style="font-size:0.86rem; margin-bottom:0.25rem;">
-                <span class="muted">De:</span> <strong>${esc(remitente)}</strong> &nbsp;→&nbsp;
+                <span class="muted">De:</span> <strong>${esc(n.canal === "WhatsApp" ? `+${emp.whatsapp_numero || "51948307099"}` : remitente)}</strong> &nbsp;→&nbsp;
                 <span class="muted">Para:</span> <strong>${esc(n.destinatario_email)}</strong>
               </div>
               <div style="font-size:0.92rem; margin-bottom:0.5rem;">
                 <span class="muted">Asunto:</span> <strong>${esc(n.asunto)}</strong>
               </div>
-              <div style="background:#fff; border:1px solid var(--border); border-radius:8px; padding:0.75rem 0.9rem; white-space:pre-line; font-size:0.86rem; color:var(--text); line-height:1.45;">${esc(n.cuerpo)}</div>
+              <div style="background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:0.75rem 0.9rem; white-space:pre-line; font-size:0.86rem; color:var(--text); line-height:1.45;">${esc(n.cuerpo)}</div>
+              ${
+                n.id_pago || n.id_factura
+                  ? `<div class="flex-gap" style="margin-top:0.5rem;">
+                      ${n.id_pago ? `<button type="button" class="btn btn-outline btn-sm msg-dl-pago" data-id="${n.id_pago}">${ICONS.download} Descargar Recibo PDF</button>` : ""}
+                      ${n.id_factura ? `<button type="button" class="btn btn-outline btn-sm msg-dl-fac" data-id="${n.id_factura}">${ICONS.download} Estado de Cuenta PDF</button>` : ""}
+                    </div>`
+                  : ""
+              }
               <details style="margin-top:0.45rem;">
                 <summary class="muted" style="cursor:pointer; font-size:0.78rem;">Ver detalle técnico (JSON)</summary>
                 <div style="margin-top:0.45rem;">
@@ -1827,6 +1988,30 @@ export async function renderNotificaciones(root, { toast } = {}) {
         load();
       }
     });
+    bindLiveSearch(root, "#notif-q", q, (val) => {
+      q = val;
+      return load();
+    });
+    root.querySelectorAll(".msg-dl-pago").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          await downloadFile(`/pagos/${b.dataset.id}/comprobante.pdf`, `Recibo_${b.dataset.id}.pdf`);
+          toast?.("Recibo PDF descargado.", "ok");
+        } catch (err) {
+          toast?.(err.message, "err");
+        }
+      });
+    });
+    root.querySelectorAll(".msg-dl-fac").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          await downloadFile(`/facturas/${b.dataset.id}/estado-cuenta.pdf`, `Estado_Cuenta_${b.dataset.id}.pdf`);
+          toast?.("Estado de cuenta PDF descargado.", "ok");
+        } catch (err) {
+          toast?.(err.message, "err");
+        }
+      });
+    });
 
     root.querySelectorAll(".copy-json-btn").forEach((b) => {
       b.addEventListener("click", async () => {
@@ -1842,6 +2027,83 @@ export async function renderNotificaciones(root, { toast } = {}) {
   }
 
   await load();
+}
+
+// --- 6B. Mi Perfil (Portal del Cliente) ---
+export async function renderPerfil(root, user, { toast }) {
+  const data = await apiRequest("/auth/perfil");
+  const u = data.usuario;
+  const c = data.cliente;
+
+  root.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Mi Perfil y Seguridad</div>
+          <div class="muted">Consulta tus datos registrados y actualiza tu información de contacto o contraseña</div>
+        </div>
+        ${c ? `<span class="badge ${c.categoria_riesgo === "Critico" ? "badge-red" : c.categoria_riesgo === "Observado" ? "badge-amber" : "badge-green"}">Riesgo: ${esc(c.categoria_riesgo)}</span>` : ""}
+      </div>
+      <form id="perfil-form">
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Nombre completo / Razón social</label>
+            <input type="text" value="${esc(u.nombre_completo)}" readonly style="background:var(--surface-alt);" />
+          </div>
+          <div class="form-group">
+            <label>Correo electrónico</label>
+            <input type="email" value="${esc(u.email)}" readonly style="background:var(--surface-alt);" />
+          </div>
+          ${
+            c
+              ? `<div class="form-group">
+                  <label>${esc(c.tipo_documento)}</label>
+                  <input type="text" value="${esc(c.documento)}" readonly style="background:var(--surface-alt);" />
+                </div>
+                <div class="form-group">
+                  <label>Celular (máx. 9 dígitos)</label>
+                  <input type="tel" name="telefono" id="perf-tel" maxlength="9" inputmode="numeric" value="${esc(c.telefono || "")}" placeholder="Ej. 987654321" />
+                </div>
+                <div class="form-group full">
+                  <label>Dirección</label>
+                  <input type="text" name="direccion" value="${esc(c.direccion || "")}" placeholder="Tu dirección actual" />
+                </div>`
+              : ""
+          }
+          <div class="form-group full">
+            <label>Nueva contraseña (opcional — dejar vacío para mantener la actual)</label>
+            <input type="password" name="password" minlength="6" placeholder="Mínimo 6 caracteres" />
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Guardar Cambios</button>
+      </form>
+    </div>
+  `;
+
+  const telEl = root.querySelector("#perf-tel");
+  if (telEl) {
+    telEl.addEventListener("input", () => {
+      telEl.value = telEl.value.replace(/\D/g, "").slice(0, 9);
+    });
+  }
+  root.querySelector("#perfil-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await apiRequest("/auth/perfil", {
+        method: "PUT",
+        body: {
+          telefono: f.telefono ? f.telefono.value.trim() : undefined,
+          direccion: f.direccion ? f.direccion.value.trim() : undefined,
+          password: f.password.value.trim(),
+        },
+      });
+      toast("Perfil actualizado correctamente.", "ok");
+      renderPerfil(root, user, { toast });
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
 }
 
 // --- 6B. Centro Documental y Trazabilidad QA (Para Sustentación del Curso) ---
@@ -2115,6 +2377,43 @@ export async function renderConfiguracion(root, user, { openModal, closeModal, o
             <label>Días previos alerta "Por vencer"</label>
             <input type="number" min="0" max="90" name="dias_alerta_por_vencer" value="${esc(cfg.dias_alerta_por_vencer)}" ${esAdmin ? "" : "disabled"} />
           </div>
+          <div class="form-group">
+            <label>Apariencia de la Interfaz</label>
+            <select id="cfg-theme-select">
+              <option value="auto" ${(localStorage.getItem("theme_mode") || "auto") === "auto" ? "selected" : ""}>Automático (según sistema)</option>
+              <option value="light" ${localStorage.getItem("theme_mode") === "light" ? "selected" : ""}>Modo Claro</option>
+              <option value="dark" ${localStorage.getItem("theme_mode") === "dark" ? "selected" : ""}>Modo Oscuro</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Logotipo de la Empresa (PNG/JPG)</label>
+            <div class="flex-gap">
+              <input type="file" id="cfg-logo-file" accept="image/png,image/jpeg,image/webp" ${esAdmin ? "" : "disabled"} style="flex:1;" />
+              ${esAdmin && cfg.logo_url ? `<button type="button" class="btn btn-outline btn-sm" id="cfg-logo-clear">Quitar</button>` : ""}
+            </div>
+            <input type="hidden" name="logo_url" id="cfg-logo-url" value="${esc(cfg.logo_url || "")}" />
+            <div id="cfg-logo-preview" style="margin-top:0.35rem;">
+              ${cfg.logo_url ? `<img src="${esc(cfg.logo_url)}" alt="Logo" style="height:36px; border-radius:8px; border:1px solid var(--border);" />` : `<span class="muted" style="font-size:0.76rem;">Usa las iniciales si no subes imagen.</span>`}
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="box-shadow:none; background:var(--surface-alt); border:1px solid var(--border); margin:0.75rem 0;">
+          <div class="card-title" style="font-size:0.95rem; margin-bottom:0.5rem;">Configuración de WhatsApp (Cobranzas)</div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label>Número WhatsApp Oficial (con código país, ej. 51948307099)</label>
+              <input type="text" name="whatsapp_numero" value="${esc(cfg.whatsapp_numero || "51948307099")}" placeholder="51948307099" ${esAdmin ? "" : "disabled"} />
+            </div>
+            <div class="form-group">
+              <label>WhatsApp Business API URL (opcional)</label>
+              <input type="text" name="whatsapp_api_url" value="${esc(cfg.whatsapp_api_url || "")}" placeholder="https://graph.facebook.com/v20.0/.../messages" ${esAdmin ? "" : "disabled"} />
+            </div>
+            <div class="form-group full">
+              <label>WhatsApp Business Token (opcional, dejar vacío para mantener)</label>
+              <input type="password" name="whatsapp_api_token" placeholder="••••••••" ${esAdmin ? "" : "disabled"} />
+            </div>
+          </div>
         </div>
 
         <div class="form-group" style="margin-top:0.5rem;">
@@ -2308,6 +2607,38 @@ export async function renderConfiguracion(root, user, { openModal, closeModal, o
 
   if (esAdmin) {
     const form = root.querySelector("#cfg-form");
+    root.querySelector("#cfg-theme-select")?.addEventListener("change", (e) => {
+      const mode = e.target.value;
+      localStorage.setItem("theme_mode", mode);
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.setAttribute("data-theme", mode === "auto" ? (prefersDark ? "dark" : "light") : mode);
+      toast("Apariencia actualizada.", "ok");
+    });
+    root.querySelector("#cfg-logo-clear")?.addEventListener("click", () => {
+      form.querySelector("#cfg-logo-url").value = "";
+      form.querySelector("#cfg-logo-preview").innerHTML = `<span class="muted" style="font-size:0.76rem;">Logo quitado (guarda para aplicar).</span>`;
+    });
+    root.querySelector("#cfg-logo-file")?.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 160;
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL("image/png");
+          form.querySelector("#cfg-logo-url").value = dataUrl;
+          form.querySelector("#cfg-logo-preview").innerHTML = `<img src="${dataUrl}" alt="Preview" style="height:36px; border-radius:8px; border:1px solid var(--border);" />`;
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
     root.querySelector("#btn-preset-gmail")?.addEventListener("click", () => {
       form.smtp_habilitado.checked = true;
       form.smtp_host.value = "smtp.gmail.com";
@@ -2337,6 +2668,10 @@ export async function renderConfiguracion(root, user, { openModal, closeModal, o
             smtp_port: Number(form.smtp_port.value),
             smtp_user: form.smtp_user.value.trim(),
             smtp_password: form.smtp_password.value,
+            whatsapp_numero: form.whatsapp_numero.value.trim(),
+            whatsapp_api_url: form.whatsapp_api_url.value.trim(),
+            whatsapp_api_token: form.whatsapp_api_token.value,
+            logo_url: form.logo_url.value,
           },
         });
         toast("Configuración de empresa guardada.", "ok");

@@ -93,10 +93,25 @@ def validate_telefono(telefono: str | None, required: bool = False) -> str:
     return raw
 
 
-def log_audit(conn: sqlite3.Connection, id_usuario: int | None, accion: str, entidad: str, id_entidad: int | None, detalle: str) -> None:
+def log_audit(
+    conn: sqlite3.Connection,
+    id_usuario: int | None,
+    accion: str,
+    entidad: str,
+    id_entidad: int | None,
+    detalle: str,
+    valores_anteriores: dict[str, Any] | None = None,
+    valores_nuevos: dict[str, Any] | None = None,
+) -> None:
+    uid = id_usuario
+    if uid is not None:
+        if not conn.execute("SELECT 1 FROM usuarios WHERE id_usuario = ?", (uid,)).fetchone():
+            uid = None
+    v_ant = json.dumps(valores_anteriores, ensure_ascii=False) if valores_anteriores is not None else ""
+    v_nue = json.dumps(valores_nuevos, ensure_ascii=False) if valores_nuevos is not None else ""
     conn.execute(
-        "INSERT INTO audit_logs (id_usuario, accion, entidad, id_entidad, detalle, fecha) VALUES (?, ?, ?, ?, ?, ?)",
-        (id_usuario, accion, entidad, id_entidad, detalle, datetime.now().isoformat(timespec="seconds")),
+        "INSERT INTO audit_logs (id_usuario, accion, entidad, id_entidad, detalle, valores_anteriores, valores_nuevos, fecha) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (uid, accion, entidad, id_entidad, detalle, v_ant, v_nue, datetime.now().isoformat(timespec="seconds")),
     )
 
 
@@ -1038,25 +1053,80 @@ def registrar_pago(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict
         seq = conn.execute("SELECT COALESCE(MAX(id_pago), 0) + 1 AS n FROM pagos").fetchone()["n"]
         codigo_op = f"PAG-{date.today().year}-{seq:04d}"
         now = datetime.now().isoformat(timespec="seconds")
+        es_cliente = actor["rol"] == "cliente"
+        estado_pago_inicial = "pendiente" if es_cliente else "confirmado"
 
         cur_p = conn.execute(
             """
             INSERT INTO pagos (
                 codigo_operacion, id_factura, id_usuario_registro, monto_pagado,
                 metodo_pago, referencia_externa, fecha_pago, estado, observacion
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'confirmado', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (codigo_op, id_factura, actor["sub"], monto, metodo_pago, referencia or f"REF-{seq:05d}", now, observacion),
+            (codigo_op, id_factura, actor["sub"], monto, metodo_pago, referencia or f"REF-{seq:05d}", now, estado_pago_inicial, observacion),
         )
         id_pago = cur_p.lastrowid
+        cfg = get_empresa_config(conn)
+
+        if es_cliente:
+            jefe_email = cfg.get("email_jefe_cobranza") or "jefe@cobranzajaen.pe"
+            payload_pend = {
+                "evento": "pago_pendiente_validacion",
+                "codigo_operacion": codigo_op,
+                "numero_factura": factura["numero_factura"],
+                "cliente": factura["cliente_nombre"],
+                "monto_pagado": monto,
+                "metodo_pago": metodo_pago,
+            }
+            n_jefe = enviar_notificacion_correo(
+                conn,
+                id_cliente=factura["id_cliente"],
+                id_factura=id_factura,
+                id_pago=id_pago,
+                destinatario_email=jefe_email,
+                rol_destinatario="jefe_cobranza",
+                tipo="confirmacion_pago",
+                asunto=f"[Por Validar] Pago {codigo_op} de {factura['cliente_nombre']}",
+                cuerpo=(
+                    f"El cliente {factura['cliente_nombre']} reportó un pago {codigo_op} por S/ {monto:.2f} ({metodo_pago}, Ref: {referencia or '-'}).\n"
+                    f"Factura: {factura['numero_factura']}. Ingrese al panel administrativo para confirmarlo o rechazarlo."
+                ),
+                payload=payload_pend,
+                db_path=db_path,
+            )
+            log_audit(
+                conn,
+                actor["sub"],
+                "REPORTAR_PAGO_CLIENTE",
+                "pagos",
+                id_pago,
+                f"Cliente reportó pago {codigo_op} por S/ {monto:.2f} (pendiente de validación)",
+                valores_anteriores={"saldo_pendiente": saldo_actual},
+                valores_nuevos={"estado_pago": "pendiente", "monto_reportado": monto},
+            )
+            conn.commit()
+            return {
+                "ok": True,
+                "mensaje": "Pago registrado en estado PENDIENTE. El saldo se actualizará cuando el administrador valide el abono.",
+                "pago": {
+                    "id_pago": id_pago,
+                    "codigo_operacion": codigo_op,
+                    "id_factura": id_factura,
+                    "numero_factura": factura["numero_factura"],
+                    "monto_pagado": monto,
+                    "metodo_pago": metodo_pago,
+                    "nuevo_saldo": saldo_actual,
+                    "estado_factura": factura["estado"],
+                    "estado_pago": "pendiente",
+                },
+                "notificaciones": [n_jefe],
+            }
 
         conn.execute(
             "UPDATE facturas SET saldo_pendiente = ?, estado = ? WHERE id_factura = ?",
             (nuevo_saldo, nuevo_estado, id_factura),
         )
         recalcular_riesgo_cliente(conn, factura["id_cliente"])
-
-        cfg = get_empresa_config(conn)
         payload = {
             "evento": "confirmacion_pago",
             "codigo_operacion": codigo_op,
@@ -1362,8 +1432,13 @@ def list_notificaciones(db_path, actor: dict[str, Any], tipo: str = "", q: str =
         sql = "SELECT * FROM notificaciones WHERE 1=1"
         params: list[Any] = []
         if actor["rol"] == "cliente":
-            sql += " AND destinatario_email = ?"
-            params.append(actor["email"])
+            cli_row = conn.execute("SELECT id_cliente FROM clientes WHERE id_usuario = ?", (actor["sub"],)).fetchone()
+            if cli_row:
+                sql += " AND (destinatario_email = ? OR id_cliente = ?)"
+                params.extend([actor["email"], cli_row["id_cliente"]])
+            else:
+                sql += " AND destinatario_email = ?"
+                params.append(actor["email"])
         if tipo.strip():
             sql += " AND tipo = ?"
             params.append(tipo.strip())
@@ -1433,6 +1508,13 @@ def update_empresa_config(db_path, actor: dict[str, Any], data: dict[str, Any]) 
         smtp_user = (data.get("smtp_user") or "").strip()
         smtp_pass = data.get("smtp_password") if data.get("smtp_password") else actual.get("smtp_password", "")
 
+        whatsapp_numero = re.sub(r"\D", "", str(data.get("whatsapp_numero") if data.get("whatsapp_numero") is not None else actual.get("whatsapp_numero", "51948307099")))[:15]
+        whatsapp_api_url = (data.get("whatsapp_api_url") if data.get("whatsapp_api_url") is not None else actual.get("whatsapp_api_url", "")).strip()
+        whatsapp_api_token = data.get("whatsapp_api_token") if data.get("whatsapp_api_token") else actual.get("whatsapp_api_token", "")
+        logo_url = str(data.get("logo_url") if data.get("logo_url") is not None else actual.get("logo_url", "")).strip()
+        if len(logo_url) > 450_000:
+            raise ServiceError("El logotipo es demasiado pesado (máximo 300 KB).", 400)
+
         now = datetime.now().isoformat(timespec="seconds")
         conn.execute(
             """
@@ -1440,20 +1522,30 @@ def update_empresa_config(db_path, actor: dict[str, Any], data: dict[str, Any]) 
             SET nombre_sistema=?, titulo_hero=?, descripcion_hero=?, nombre_empresa=?, ruc_empresa=?,
                 direccion=?, telefono=?, email_cobranza=?, email_jefe_cobranza=?, mora_diaria_pct=?,
                 dias_alerta_por_vencer=?, smtp_habilitado=?, smtp_host=?, smtp_port=?, smtp_user=?,
-                smtp_password=?, actualizado_en=?
+                smtp_password=?, whatsapp_numero=?, whatsapp_api_url=?, whatsapp_api_token=?, logo_url=?, actualizado_en=?
             WHERE id_config = 1
             """,
             (
                 nombre_sistema, titulo_hero, descripcion_hero, nombre, ruc,
                 direccion, telefono, email_cob, email_jefe, mora,
                 dias_alerta, smtp_hab, smtp_host, smtp_port, smtp_user,
-                smtp_pass, now,
+                smtp_pass, whatsapp_numero, whatsapp_api_url, whatsapp_api_token, logo_url, now,
             ),
         )
-        log_audit(conn, actor["sub"], "ACTUALIZAR_CONFIG", "configuracion_empresa", 1, f"Actualizada configuración de {nombre}")
+        log_audit(
+            conn,
+            actor["sub"],
+            "ACTUALIZAR_CONFIG",
+            "configuracion_empresa",
+            1,
+            f"Actualizada configuración de {nombre}",
+            valores_anteriores={"nombre_sistema": actual.get("nombre_sistema"), "whatsapp_numero": actual.get("whatsapp_numero")},
+            valores_nuevos={"nombre_sistema": nombre_sistema, "whatsapp_numero": whatsapp_numero},
+        )
         conn.commit()
         cfg = get_empresa_config(conn)
         cfg.pop("smtp_password", None)
+        cfg.pop("whatsapp_api_token", None)
         return cfg
     finally:
         conn.close()
@@ -1491,3 +1583,257 @@ def formatear_base_datos(db_path, actor: dict[str, Any], modo: str) -> dict[str,
 
     init_db(db_path)
     return {"ok": True, "mensaje": "Datos de demostración restaurados correctamente.", "relogin_sugerido": True}
+
+
+def validar_pago_admin(db_path, actor: dict[str, Any], id_pago: int, accion: str) -> dict[str, Any]:
+    """Confirma o rechaza un pago reportado por el cliente (solo Admin / Jefe de Cobranzas)."""
+    if accion not in ("confirmar", "rechazar"):
+        raise ServiceError("Acción inválida. Use 'confirmar' o 'rechazar'.", 400)
+    conn = get_connection(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        pago = conn.execute(
+            """
+            SELECT p.*, f.numero_factura, f.saldo_pendiente, f.estado AS estado_factura,
+                   f.id_cliente, c.razon_social_o_nombre AS cliente_nombre,
+                   c.email AS cliente_email, c.documento AS cliente_documento
+            FROM pagos p
+            JOIN facturas f ON f.id_factura = p.id_factura
+            JOIN clientes c ON c.id_cliente = f.id_cliente
+            WHERE p.id_pago = ?
+            """,
+            (id_pago,),
+        ).fetchone()
+        if not pago:
+            raise ServiceError("Pago no encontrado.", 404)
+        if pago["estado"] != "pendiente":
+            raise ServiceError(f"El pago {pago['codigo_operacion']} ya fue procesado (estado '{pago['estado']}').", 409)
+
+        cfg = get_empresa_config(conn)
+        if accion == "rechazar":
+            conn.execute("UPDATE pagos SET estado = 'rechazado' WHERE id_pago = ?", (id_pago,))
+            enviar_notificacion_correo(
+                conn,
+                id_cliente=pago["id_cliente"],
+                id_factura=pago["id_factura"],
+                id_pago=id_pago,
+                destinatario_email=pago["cliente_email"],
+                rol_destinatario="cliente",
+                tipo="confirmacion_pago",
+                asunto=f"Pago {pago['codigo_operacion']} observado/rechazado",
+                cuerpo=(
+                    f"Hola {pago['cliente_nombre']},\n\n"
+                    f"Tu reporte de pago {pago['codigo_operacion']} por S/ {float(pago['monto_pagado']):.2f} "
+                    f"no pudo ser validado. Comunícate al +{cfg.get('whatsapp_numero', '51948307099')} para revisar el comprobante.\n\n"
+                    f"Atentamente,\n{cfg.get('nombre_empresa')}"
+                ),
+                payload={"evento": "pago_rechazado", "codigo_operacion": pago["codigo_operacion"]},
+                db_path=db_path,
+            )
+            log_audit(
+                conn,
+                actor["sub"],
+                "RECHAZAR_PAGO",
+                "pagos",
+                id_pago,
+                f"Pago {pago['codigo_operacion']} rechazado",
+                valores_anteriores={"estado": "pendiente"},
+                valores_nuevos={"estado": "rechazado"},
+            )
+            conn.commit()
+            return {"ok": True, "mensaje": f"Pago {pago['codigo_operacion']} rechazado.", "estado": "rechazado"}
+
+        saldo_actual = round(float(pago["saldo_pendiente"]), 2)
+        monto = round(float(pago["monto_pagado"]), 2)
+        if pago["estado_factura"] in ("pagada", "anulada"):
+            raise ServiceError("La factura asociada ya está pagada o anulada.", 409)
+        if monto > saldo_actual:
+            raise ServiceError(f"El monto (S/ {monto:.2f}) excede el saldo actual (S/ {saldo_actual:.2f}).", 400)
+
+        nuevo_saldo = round(saldo_actual - monto, 2)
+        nuevo_estado = "pagada" if nuevo_saldo < 0.01 else "pagada_parcial"
+        if nuevo_saldo < 0.01:
+            nuevo_saldo = 0.0
+
+        conn.execute("UPDATE pagos SET estado = 'confirmado' WHERE id_pago = ?", (id_pago,))
+        conn.execute(
+            "UPDATE facturas SET saldo_pendiente = ?, estado = ? WHERE id_factura = ?",
+            (nuevo_saldo, nuevo_estado, pago["id_factura"]),
+        )
+        recalcular_riesgo_cliente(conn, pago["id_cliente"])
+        enviar_notificacion_correo(
+            conn,
+            id_cliente=pago["id_cliente"],
+            id_factura=pago["id_factura"],
+            id_pago=id_pago,
+            destinatario_email=pago["cliente_email"],
+            rol_destinatario="cliente",
+            tipo="confirmacion_pago",
+            asunto=f"Pago confirmado {pago['codigo_operacion']} - Factura {pago['numero_factura']}",
+            cuerpo=(
+                f"Estimado(a) {pago['cliente_nombre']},\n\n"
+                f"Confirmamos la validación de su pago {pago['codigo_operacion']} por S/ {monto:.2f}.\n"
+                f"Factura: {pago['numero_factura']} | Nuevo saldo pendiente: S/ {nuevo_saldo:.2f} ({nuevo_estado}).\n"
+                f"Adjuntamos su constancia oficial de pago en PDF.\n\n"
+                f"Atentamente,\n{cfg.get('nombre_empresa')}"
+            ),
+            payload={"evento": "pago_confirmado_admin", "codigo_operacion": pago["codigo_operacion"], "nuevo_saldo": nuevo_saldo},
+            db_path=db_path,
+            attach_pago_id=id_pago,
+            actor_for_pdf=actor,
+        )
+        log_audit(
+            conn,
+            actor["sub"],
+            "CONFIRMAR_PAGO",
+            "pagos",
+            id_pago,
+            f"Pago {pago['codigo_operacion']} confirmado por S/ {monto:.2f}",
+            valores_anteriores={"estado": "pendiente", "saldo_pendiente": saldo_actual},
+            valores_nuevos={"estado": "confirmado", "saldo_pendiente": nuevo_saldo},
+        )
+        conn.commit()
+        return {"ok": True, "mensaje": f"Pago {pago['codigo_operacion']} confirmado y saldo actualizado.", "estado": "confirmado", "nuevo_saldo": nuevo_saldo}
+    finally:
+        conn.close()
+
+
+def enviar_mensaje_cliente(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+    """Envía un mensaje personalizado por Correo (con PDF opcional) o WhatsApp y registra trazabilidad."""
+    id_cliente = parse_positive_int(data.get("id_cliente"), "cliente")
+    canal = (data.get("canal") or "correo").strip().lower()
+    if canal not in ("correo", "whatsapp"):
+        raise ServiceError("Canal inválido. Use 'correo' o 'whatsapp'.", 400)
+    asunto = (data.get("asunto") or "Comunicación de Cobranzas").strip()
+    mensaje = (data.get("mensaje") or "").strip()
+    if len(mensaje) < 3:
+        raise ServiceError("Ingrese el contenido del mensaje (mínimo 3 caracteres).", 400)
+    id_factura_raw = data.get("id_factura")
+    id_factura = int(id_factura_raw) if id_factura_raw else None
+
+    conn = get_connection(db_path)
+    try:
+        cli = conn.execute("SELECT * FROM clientes WHERE id_cliente = ?", (id_cliente,)).fetchone()
+        if not cli:
+            raise ServiceError("Cliente no encontrado.", 404)
+        cfg = get_empresa_config(conn)
+
+        if canal == "correo":
+            notif = enviar_notificacion_correo(
+                conn,
+                id_cliente=id_cliente,
+                id_factura=id_factura,
+                destinatario_email=cli["email"],
+                rol_destinatario="cliente",
+                tipo="recordatorio_cobro",
+                asunto=asunto,
+                cuerpo=mensaje,
+                payload={"evento": "mensaje_personalizado_correo", "id_cliente": id_cliente, "id_factura": id_factura},
+                db_path=db_path,
+                attach_factura_id=id_factura,
+            )
+            if id_factura:
+                conn.execute(
+                    "INSERT INTO gestiones_cobranza (id_factura, id_cliente, id_cobrador, canal, resultado, observaciones, fecha_gestion) VALUES (?, ?, ?, 'Correo', 'Recordatorio enviado', ?, ?)",
+                    (id_factura, id_cliente, actor["sub"], mensaje[:200], datetime.now().isoformat(timespec="seconds")),
+                )
+            log_audit(conn, actor["sub"], "ENVIAR_CORREO", "clientes", id_cliente, f"Correo enviado a {cli['email']}: {asunto}")
+            conn.commit()
+            return {"ok": True, "canal": "correo", "notificacion": notif}
+
+        # Canal WhatsApp
+        tel_dig = re.sub(r"\D", "", str(cli["telefono"] or ""))
+        if len(tel_dig) < 9:
+            raise ServiceError("El cliente no tiene un celular válido de 9 dígitos para WhatsApp.", 400)
+        num_dest = tel_dig if tel_dig.startswith("51") else f"51{tel_dig}"
+        wa_link = f"https://wa.me/{num_dest}?text={urllib.parse.quote(mensaje)}"
+
+        wa_api_url = (cfg.get("whatsapp_api_url") or "").strip()
+        wa_api_token = (cfg.get("whatsapp_api_token") or "").strip()
+        estado_wa = "enlace_generado"
+        if wa_api_url and wa_api_token:
+            try:
+                body_wa = json.dumps({
+                    "messaging_product": "whatsapp",
+                    "to": num_dest,
+                    "type": "text",
+                    "text": {"body": mensaje},
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    wa_api_url,
+                    data=body_wa,
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {wa_api_token}"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    if 200 <= r.status < 300:
+                        estado_wa = "enviado"
+            except Exception:
+                estado_wa = "enlace_generado"
+
+        now = datetime.now().isoformat(timespec="seconds")
+        cur = conn.execute(
+            """
+            INSERT INTO notificaciones (
+                id_cliente, id_factura, id_pago, destinatario_email, rol_destinatario,
+                tipo, asunto, cuerpo, canal, estado_envio, http_status, payload_json, creado_en
+            ) VALUES (?, ?, NULL, ?, 'cliente', 'recordatorio_cobro', ?, ?, 'WhatsApp', ?, 200, ?, ?)
+            """,
+            (
+                id_cliente,
+                id_factura,
+                f"+{num_dest}",
+                f"WhatsApp a {cli['razon_social_o_nombre']}",
+                mensaje,
+                estado_wa,
+                json.dumps({"evento": "mensaje_whatsapp", "remitente_empresa": cfg.get("whatsapp_numero", "51948307099"), "destino": num_dest}, ensure_ascii=False),
+                now,
+            ),
+        )
+        if id_factura:
+            conn.execute(
+                "INSERT INTO gestiones_cobranza (id_factura, id_cliente, id_cobrador, canal, resultado, observaciones, fecha_gestion) VALUES (?, ?, ?, 'WhatsApp', 'Recordatorio enviado', ?, ?)",
+                (id_factura, id_cliente, actor["sub"], mensaje[:200], now),
+            )
+        log_audit(conn, actor["sub"], "ENVIAR_WHATSAPP", "clientes", id_cliente, f"Mensaje WhatsApp (+{num_dest})")
+        conn.commit()
+        return {"ok": True, "canal": "whatsapp", "id_notificacion": cur.lastrowid, "estado_envio": estado_wa, "wa_link": wa_link}
+    finally:
+        conn.close()
+
+
+def get_mi_perfil(db_path, actor: dict[str, Any]) -> dict[str, Any]:
+    conn = get_connection(db_path)
+    try:
+        u = conn.execute("SELECT id_usuario, nombre_completo, email, rol, activo, creado_en FROM usuarios WHERE id_usuario = ?", (actor["sub"],)).fetchone()
+        if not u:
+            raise ServiceError("Usuario no encontrado.", 404)
+        cli = conn.execute("SELECT * FROM clientes WHERE id_usuario = ?", (actor["sub"],)).fetchone()
+        return {"usuario": dict(u), "cliente": dict(cli) if cli else None}
+    finally:
+        conn.close()
+
+
+def update_mi_perfil(db_path, actor: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+    conn = get_connection(db_path)
+    try:
+        u = conn.execute("SELECT * FROM usuarios WHERE id_usuario = ?", (actor["sub"],)).fetchone()
+        if not u:
+            raise ServiceError("Usuario no encontrado.", 404)
+        password = (data.get("password") or "").strip()
+        if password:
+            if len(password) < 6:
+                raise ServiceError("La nueva contraseña debe tener al menos 6 caracteres.", 400)
+            conn.execute("UPDATE usuarios SET password_hash = ? WHERE id_usuario = ?", (hash_password(password), actor["sub"]))
+
+        cli = conn.execute("SELECT * FROM clientes WHERE id_usuario = ?", (actor["sub"],)).fetchone()
+        if cli:
+            tel = validate_telefono(data.get("telefono") if data.get("telefono") is not None else cli["telefono"], required=False)
+            dir_txt = (data.get("direccion") if data.get("direccion") is not None else (cli["direccion"] or "")).strip()
+            conn.execute("UPDATE clientes SET telefono = ?, direccion = ? WHERE id_cliente = ?", (tel, dir_txt, cli["id_cliente"]))
+
+        log_audit(conn, actor["sub"], "ACTUALIZAR_PERFIL", "usuarios", actor["sub"], "Usuario actualizó su perfil")
+        conn.commit()
+        return get_mi_perfil(db_path, actor)
+    finally:
+        conn.close()

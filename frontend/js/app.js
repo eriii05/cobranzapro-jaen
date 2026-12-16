@@ -10,6 +10,7 @@ import {
   renderGestiones,
   renderNotificaciones,
   renderPagos,
+  renderPerfil,
   renderReportes,
 } from "./views.js";
 
@@ -21,6 +22,19 @@ let currentUser = null;
 let currentPage = "dashboard";
 let sidebarCollapsed = localStorage.getItem("sidebar_collapsed") === "1";
 let assistantCtrl = null;
+
+function applyTheme(mode = localStorage.getItem("theme_mode") || "auto") {
+  localStorage.setItem("theme_mode", mode);
+  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const resolved = mode === "auto" ? (prefersDark ? "dark" : "light") : mode;
+  document.documentElement.setAttribute("data-theme", resolved);
+}
+applyTheme();
+if (window.matchMedia) {
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if ((localStorage.getItem("theme_mode") || "auto") === "auto") applyTheme("auto");
+  });
+}
 let empresaInfo = {
   nombre_sistema: "CobranzaPro",
   titulo_hero: "Gestión de Cobranzas y Pagos",
@@ -222,19 +236,20 @@ function openPayModal(factura, onSuccess, facturaOptions = null) {
         },
       });
       closeModal();
+      const esPendiente = res.pago.estado_pago === "pendiente";
       toast(`${res.mensaje} (${res.pago.codigo_operacion})`, "ok");
       openModal(
-        "Pago Confirmado Exitosamente",
+        esPendiente ? "Pago Reportado — En Revisión" : "Pago Confirmado Exitosamente",
         `
         <div style="line-height:1.7;">
-          <p><span class="badge badge-green">CONFIRMADO</span> Operación <strong>${esc(res.pago.codigo_operacion)}</strong></p>
-          <p><strong>Factura:</strong> ${esc(res.pago.numero_factura)} | <strong>Monto pagado:</strong> ${money(res.pago.monto_pagado)}</p>
-          <p><strong>Nuevo saldo pendiente:</strong> ${money(res.pago.nuevo_saldo)} (${esc(res.pago.estado_factura)})</p>
-          <p><strong>Confirmaciones emitidas (R-06):</strong> ${res.notificaciones.map((n) => esc(n.destinatario_email)).join(" y ")}</p>
+          <p><span class="badge ${esPendiente ? "badge-amber" : "badge-green"}">${esPendiente ? "PENDIENTE DE VALIDACIÓN" : "CONFIRMADO"}</span> Operación <strong>${esc(res.pago.codigo_operacion)}</strong></p>
+          <p><strong>Factura:</strong> ${esc(res.pago.numero_factura)} | <strong>Monto:</strong> ${money(res.pago.monto_pagado)}</p>
+          <p><strong>${esPendiente ? "Saldo actual (se actualizará al confirmar)" : "Nuevo saldo pendiente"}:</strong> ${money(res.pago.nuevo_saldo)} (${esc(res.pago.estado_factura)})</p>
+          <p><strong>Notificaciones emitidas:</strong> ${res.notificaciones.map((n) => esc(n.destinatario_email)).join(" y ")}</p>
         </div>
         <div class="flex-gap" style="justify-content:flex-end; margin-top:1.1rem;">
           <button type="button" class="btn btn-outline" id="close-ok">Cerrar</button>
-          <button type="button" class="btn btn-primary" id="dl-rec-ok">Descargar Constancia PDF</button>
+          ${esPendiente ? "" : `<button type="button" class="btn btn-primary" id="dl-rec-ok">Descargar Constancia PDF</button>`}
         </div>
       `
       );
@@ -243,7 +258,7 @@ function openPayModal(factura, onSuccess, facturaOptions = null) {
         if (onSuccess) onSuccess();
         else renderPage();
       });
-      document.querySelector("#dl-rec-ok").addEventListener("click", async () => {
+      document.querySelector("#dl-rec-ok")?.addEventListener("click", async () => {
         await downloadFile(`/pagos/${res.pago.id_pago}/comprobante.pdf`, `${res.pago.codigo_operacion}.pdf`);
       });
     } catch (err) {
@@ -260,7 +275,8 @@ function getMenuItems(rol) {
       { id: "dashboard", label: "Inicio (Mi Resumen)" },
       { id: "facturas", label: "Mis Deudas / Facturas" },
       { id: "pagos", label: "Mis Pagos y Recibos" },
-      { id: "notificaciones", label: "Mis Correos" },
+      { id: "notificaciones", label: "Mis Mensajes" },
+      { id: "perfil", label: "Mi Perfil" },
     ];
   }
   const items = [
@@ -293,7 +309,13 @@ function renderShell() {
       <aside class="sidebar ${sidebarCollapsed ? "collapsed" : ""}" id="sidebar">
         <div class="sidebar-header">
           <div class="auth-brand" style="font-size:1.02rem;" title="${esc(marca)}">
-            <div class="brand-badge" style="width:34px; height:34px; font-size:0.88rem; flex-shrink:0;">${esc(iniciales)}</div>
+            <div class="brand-badge" style="width:34px; height:34px; font-size:0.88rem; flex-shrink:0; overflow:hidden;">
+              ${
+                empresaInfo.logo_url
+                  ? `<img src="${esc(empresaInfo.logo_url)}" alt="Logo" style="width:100%; height:100%; object-fit:cover;" />`
+                  : esc(iniciales)
+              }
+            </div>
             <span class="brand-title">${esc(marca)}</span>
           </div>
           <button type="button" class="sidebar-collapse-btn" id="sidebar-collapse-btn" title="${sidebarCollapsed ? "Expandir menú" : "Contraer menú"}">
@@ -333,6 +355,9 @@ function renderShell() {
             </div>
           </div>
           <div class="flex-gap">
+            <button type="button" class="btn btn-outline btn-sm" id="theme-cycle-btn" title="Cambiar apariencia (Claro / Oscuro / Automático)">
+              ${(localStorage.getItem("theme_mode") || "auto") === "dark" ? "🌙 Oscuro" : (localStorage.getItem("theme_mode") || "auto") === "light" ? "☀️ Claro" : "💻 Auto"}
+            </button>
             <button type="button" class="btn btn-outline btn-sm cobrin-trigger-btn" id="assistant-toggle-btn" title="Abrir Asistente IA Cobrín">
               ${assistantCtrl ? assistantCtrl.mascotSvg : ""}
               <span>Asistente IA</span>
@@ -383,6 +408,13 @@ function renderShell() {
     }
   }
 
+  appEl.querySelector("#theme-cycle-btn")?.addEventListener("click", () => {
+    const cur = localStorage.getItem("theme_mode") || "auto";
+    const next = cur === "auto" ? "dark" : cur === "dark" ? "light" : "auto";
+    applyTheme(next);
+    renderShell();
+    renderPage();
+  });
   appEl.querySelector("#assistant-toggle-btn")?.addEventListener("click", () => {
     assistantCtrl?.toggle();
   });
@@ -429,6 +461,7 @@ async function renderPage() {
     else if (currentPage === "pagos") await renderPagos(root, currentUser, ctx);
     else if (currentPage === "gestiones") await renderGestiones(root, currentUser, ctx);
     else if (currentPage === "notificaciones") await renderNotificaciones(root, ctx);
+    else if (currentPage === "perfil") await renderPerfil(root, currentUser, ctx);
     else if (currentPage === "reportes") await renderReportes(root, currentUser, ctx);
     else if (currentPage === "configuracion") await renderConfiguracion(root, currentUser, ctx);
   } catch (err) {

@@ -177,6 +177,20 @@ def init_db(db_path: Path | None = None) -> None:
             conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN titulo_hero TEXT NOT NULL DEFAULT 'Gestión de Cobranzas y Pagos'")
         if "descripcion_hero" not in cols_cfg:
             conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN descripcion_hero TEXT NOT NULL DEFAULT 'Control de clientes, facturas por cobrar, seguimiento y pagos en línea.'")
+        if "whatsapp_numero" not in cols_cfg:
+            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_numero TEXT NOT NULL DEFAULT '51948307099'")
+        if "whatsapp_api_url" not in cols_cfg:
+            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_api_url TEXT DEFAULT ''")
+        if "whatsapp_api_token" not in cols_cfg:
+            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN whatsapp_api_token TEXT DEFAULT ''")
+        if "logo_url" not in cols_cfg:
+            conn.execute("ALTER TABLE configuracion_empresa ADD COLUMN logo_url TEXT DEFAULT ''")
+
+        cols_audit = {r["name"] for r in conn.execute("PRAGMA table_info(audit_logs)").fetchall()}
+        if "valores_anteriores" not in cols_audit:
+            conn.execute("ALTER TABLE audit_logs ADD COLUMN valores_anteriores TEXT DEFAULT ''")
+        if "valores_nuevos" not in cols_audit:
+            conn.execute("ALTER TABLE audit_logs ADD COLUMN valores_nuevos TEXT DEFAULT ''")
 
         now = datetime.now().isoformat(timespec="seconds")
         today = date.today()
